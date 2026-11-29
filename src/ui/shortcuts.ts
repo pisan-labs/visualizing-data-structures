@@ -151,7 +151,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
 export type KeyPlace = 'dialog' | 'field' | 'tab' | 'control' | 'other';
 
 export function keyPlace(target: EventTarget | null): KeyPlace {
-  const el = target instanceof Element ? target : null;
+  let el = target instanceof Element ? target : null;
+  // A key pressed inside a shadow root (the light and dark mode switch's button) reaches the
+  // page as its host element; look at what has the focus inside, so Space still clicks it.
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   if (!el) return 'other';
   if (el.closest('dialog')) return 'dialog';
   if (el.closest('input, textarea, select, [contenteditable="true"]')) return 'field';

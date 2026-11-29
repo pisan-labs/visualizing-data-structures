@@ -16,7 +16,7 @@
   import OfflineDownload from './OfflineDownload.svelte';
   import PageUnavailable from './PageUnavailable.svelte';
   import { parseLocation } from './route';
-  import { notices, notify, prefs, setPref, type Theme } from './state.svelte';
+  import { notices, notify, prefs, setPref } from './state.svelte';
   import VizPage from './VizPage.svelte';
 
   // Before reading the address: a sign-in that came back puts the reader's page back first.
@@ -122,25 +122,65 @@
     };
   });
 
-  // An embed may fix its theme (#...&theme=dark); otherwise the viewer's choice applies.
+  // Light or dark is the shared HintWise switch's (src/lib/hw-theme.js): data-theme on <html>,
+  // set before the first paint by the head script and remembered in this browser. The reader's
+  // choice is also prefs.theme, which an account keeps in step across devices: a click on the
+  // switch stores it there, and a choice that arrives from the account is handed to the switch.
+  // High contrast is prefs.theme's third choice, drawn over the dark mode (data-contrast="high").
+  // An embed may fix its theme (#...&theme=dark), for that page only.
   const embedTheme = $derived(
     route.kind === 'viz' && route.embed && ['light', 'dark', 'contrast'].includes(route.theme ?? '')
       ? route.theme
       : null,
   );
+  const hwTheme = () => (typeof window === 'undefined' ? undefined : window.hintwise?.theme);
+  let firstTheme = true;
   $effect(() => {
     const root = document.documentElement;
     const theme = embedTheme ?? prefs.theme;
-    if (theme === 'auto') root.removeAttribute('data-theme');
-    else root.setAttribute('data-theme', theme);
+    const contrast = theme === 'contrast';
+    if (contrast) root.setAttribute('data-contrast', 'high');
+    else root.removeAttribute('data-contrast');
+    const mode = theme === 'auto' ? null : theme === 'light' ? 'light' : 'dark';
+    const first = firstTheme;
+    firstTheme = false;
+    if (embedTheme) {
+      // Shown, not remembered: the reader's own choice stays as it was.
+      const fix = () => root.setAttribute('data-theme', mode ?? 'light');
+      fix();
+      document.addEventListener('hw-themechange', fix);
+      return () => document.removeEventListener('hw-themechange', fix);
+    }
+    const api = hwTheme();
+    if (!api) {
+      if (mode) root.setAttribute('data-theme', mode);
+      return;
+    }
+    // "Auto" on arrival leaves the switch as it is (it already follows the device unless this
+    // browser holds a choice); "Auto" chosen later, from the account, hands back to the device.
+    if (mode === null) {
+      if (!first) api.set(null);
+    } else if (api.get() !== mode || first) api.set(mode);
   });
 
-  const themes: { value: Theme; label: string }[] = [
-    { value: 'auto', label: 'Auto' },
-    { value: 'light', label: 'Light' },
-    { value: 'dark', label: 'Dark' },
-    { value: 'contrast', label: 'High contrast' },
-  ];
+  // A click (or Enter or Space) on the switch: the button inside has already flipped the page,
+  // so its new theme becomes the reader's choice. (A listener rather than an onclick attribute:
+  // the element is the switch's host, and its real button is inside it.)
+  let themeToggle = $state<HTMLElement | undefined>();
+  $effect(() => {
+    const el = themeToggle;
+    if (!el) return;
+    const switched = () => {
+      const now = hwTheme()?.get();
+      if (now && now !== prefs.theme) setPref('theme', now);
+    };
+    el.addEventListener('click', switched);
+    return () => el.removeEventListener('click', switched);
+  });
+
+  function setContrast(on: boolean) {
+    setPref('theme', on ? 'contrast' : (hwTheme()?.get() ?? 'dark'));
+  }
 </script>
 
 <!-- Read the address the navigation went to, not the current one: a page that is being replaced
@@ -167,18 +207,8 @@
       <span class="word">Step<span class="w">Wise</span></span>
     </a>
     <div class="tools">
-      <label class="theme">
-        <span class="visually-hidden">Theme</span>
-        <select
-          class="field"
-          value={prefs.theme}
-          onchange={(e) => setPref('theme', e.currentTarget.value as Theme)}
-        >
-          {#each themes as t (t.value)}
-            <option value={t.value}>{t.label}</option>
-          {/each}
-        </select>
-      </label>
+      <!-- The light and dark mode switch, before the account controls. -->
+      <hw-theme-toggle bind:this={themeToggle}></hw-theme-toggle>
       {#if account.enabled}<AccountMenu />{/if}
     </div>
   </header>
@@ -241,6 +271,16 @@
 {#if !embed}
   <footer class="site" data-col={col}>
     {#if route.kind === 'catalog'}<OfflineDownload />{/if}
+    <p class="display">
+      <label>
+        <input
+          type="checkbox"
+          checked={prefs.theme === 'contrast'}
+          onchange={(e) => setContrast(e.currentTarget.checked)}
+        />
+        High contrast
+      </label>
+    </p>
     <p>
       Code under the MIT license, text under CC BY 4.0. <a href={REPO_URL}>Source on GitHub</a>.
     </p>
@@ -308,8 +348,12 @@
     gap: 8px;
   }
 
-  .theme select {
-    min-height: 36px;
+  .display label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    cursor: pointer;
   }
 
   main:focus {

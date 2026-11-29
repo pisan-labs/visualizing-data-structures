@@ -11,3 +11,7 @@ scripts/site-footer.html
 
 # The HintWise analytics script: the platform's file, byte for byte (src/analytics.test.ts checks it is unchanged).
 public/hw-events.js
+
+# The HintWise light and dark mode switch: the platform's files, byte for byte (src/theme.test.ts checks hw-theme.js).
+src/lib/hw-theme.js
+src/lib/hw-theme.d.ts

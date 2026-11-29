@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const form = (page: Page) => page.locator('form.controls');
@@ -66,7 +66,7 @@ test('concept page links load and play examples', async ({ page }) => {
 });
 
 test('no axe violations mid-search (contrast theme)', async ({ page }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('contrast');
+  await chooseTheme(page, 'contrast');
   await search(page, '58');
   await toEnd(page);
   await backTo(page, 'Phase 2');

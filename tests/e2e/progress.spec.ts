@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 const note = (page: Page) => page.locator('.learn-tools .progress-note');
 /** The box at the end of a lesson; the lesson's heading describes it. */
@@ -156,7 +156,7 @@ test('progress made in another tab shows at once', async ({ page, context }) => 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`progress has no axe violations (${theme})`, async ({ page }) => {
     await page.goto('/stack-array/');
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await page.getByRole('tab', { name: 'Learn' }).click();
     await lessonBox(page, 'The operations').check();
     await page.getByRole('tab', { name: 'Practice' }).click();

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, opButton, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, opButton, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const VECTORS = '1,9,1,8 2,9,9,9 9,9,1,1 9,8,9,2 1,1,1,9 1,2,9,1 9,1,8,9 8,1,2,1';
@@ -94,7 +94,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations on a finished search (${theme})`, async ({ page }) => {
     await open(page, link(all('2,8,2,7'), { pieces: '2', size: '4' }));
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await toEnd(page);
     await settled(page);
     const results = await new AxeBuilder({ page })

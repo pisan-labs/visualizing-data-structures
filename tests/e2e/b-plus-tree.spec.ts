@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -124,7 +124,7 @@ test('a twenty-key tree stays readable', async ({ page }) => {
 test('no axe violations mid-range in the contrast theme, and no sideways scroll', async ({
   page,
 }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('contrast');
+  await chooseTheme(page, 'contrast');
   await fast(page);
   await op(page, 'Insert', TEN);
   await op(page, 'Range', '25 65');

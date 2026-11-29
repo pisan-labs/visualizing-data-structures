@@ -7,7 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { devices, expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 import {
   accountsOn,
   mockSupabase,
@@ -133,7 +133,7 @@ test.describe('signed out, accounts on', () => {
     await accountsOn(page);
     const mock = await mockSupabase(page);
     await page.goto('/');
-    await header(page).getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+    await chooseTheme(page, 'dark');
     await expect.poll(() => stored(page, 'theme')).toBe('"dark"');
     await expect.poll(() => stored(page, 'last-release')).toBe(JSON.stringify(LATEST));
     await page.waitForTimeout(4000);
@@ -213,7 +213,7 @@ test.describe('signed in', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => callsTo(mock, '/rest/v1/preferences', 'GET').length).toBe(1);
     const before = callsTo(mock, '/rest/v1/preferences', 'PATCH').length;
-    await header(page).getByRole('combobox', { name: 'Theme' }).selectOption('contrast');
+    await chooseTheme(page, 'contrast');
     const changed = Date.now();
     await page.waitForTimeout(1500);
     expect(callsTo(mock, '/rest/v1/preferences', 'PATCH')).toHaveLength(before);
@@ -272,7 +272,7 @@ test.describe('signed in', () => {
     const mock = await mockSupabase(page, { noPreferences: true });
     await page.goto('/');
     await expect.poll(() => callsTo(mock, '/rest/v1/preferences').length).toBe(1);
-    await header(page).getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+    await chooseTheme(page, 'dark');
     await page.waitForTimeout(4000);
     // Tried once, then left alone; no error notice.
     expect(callsTo(mock, '/rest/v1/preferences')).toHaveLength(1);

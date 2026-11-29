@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 
@@ -77,7 +77,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations on a finished LSTM and a gate step (${theme})`, async ({ page }) => {
     await page.goto(link([['load', 'cat sat and the dog ate it'], ['run']], { model: 'lstm' }));
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await settled(page);
     const tags = ['wcag2a', 'wcag2aa', 'wcag21aa'];
     expect(axeFindings(await new AxeBuilder({ page }).withTags(tags).analyze())).toEqual([]);

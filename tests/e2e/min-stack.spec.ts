@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -94,7 +94,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations with mins (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await run(page, 'Push', '5 3 7 3 8 1');
     await run(page, 'Pop');
     await settled(page);
@@ -105,7 +105,7 @@ for (const theme of ['light', 'dark', 'contrast']) {
   });
 
   test(`no axe violations scanning the stack (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await options(page, 'Scan the stack for the minimum, O(n) min');
     await run(page, 'Push', '5 3 7');
     await run(page, 'Min');

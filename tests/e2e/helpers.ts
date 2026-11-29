@@ -95,3 +95,24 @@ export function emptyStart(id: string): string {
   const json = JSON.stringify({ format: 1, viz: id, ops: [] });
   return `/${id}/#ex=j${Buffer.from(json).toString('base64url')}`;
 }
+
+/**
+ * Show the page in a theme. Light and dark come from the header's light and dark mode switch
+ * (hw-theme.js, one round button that flips the page); high contrast is the footer's checkbox,
+ * drawn over the dark mode.
+ */
+export async function chooseTheme(page: Page, theme: string): Promise<void> {
+  const html = page.locator('html');
+  const contrast = page.getByRole('checkbox', { name: 'High contrast' });
+  if (theme === 'contrast') {
+    await contrast.check();
+    await expect(html).toHaveAttribute('data-contrast', 'high');
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    return;
+  }
+  if (await contrast.isChecked()) await contrast.uncheck();
+  if ((await html.getAttribute('data-theme')) !== theme)
+    await page.locator('header.site hw-theme-toggle').getByRole('button').click();
+  await expect(html).toHaveAttribute('data-theme', theme);
+  await expect(html).not.toHaveAttribute('data-contrast', 'high');
+}

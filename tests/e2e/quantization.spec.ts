@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -87,7 +87,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations with zero-point blocks (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await page.getByText('Options', { exact: true }).click();
     await page.getByLabel('Zero-point (asymmetric): 0 to 255, a zero point z').check();
     await page.getByLabel('Each block of 3 in a row').check();

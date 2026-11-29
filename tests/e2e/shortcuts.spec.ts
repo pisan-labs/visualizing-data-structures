@@ -216,3 +216,20 @@ test('the compare page lists and does its own shortcuts', async ({ page }) => {
   await page.keyboard.press('-');
   await expect(speed(page)).toHaveValue('2');
 });
+
+test('Space and Enter on the light and dark mode switch change the theme, not playback', async ({
+  page,
+}) => {
+  const button = page.locator('header.site hw-theme-toggle').locator('button');
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  const before = await theme();
+  const at = await step(page);
+  await button.focus();
+  await page.keyboard.press('Space');
+  await expect.poll(theme).not.toBe(before);
+  await page.keyboard.press('Enter');
+  await expect.poll(theme).toBe(before);
+  // Space clicked the switch: nothing played.
+  await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0);
+  expect(await step(page)).toBe(at);
+});

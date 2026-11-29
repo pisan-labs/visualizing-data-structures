@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -133,7 +133,7 @@ test('concept page links load and play examples', async ({ page }) => {
 
 for (const theme of ['dark', 'contrast']) {
   test(`no axe violations mid-merge and no sideways scroll (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await fast(page);
     await op(page, 'Build', 'a:7 b:3 c:12 d:5 e:9 f:2 g:15 h:4 i:6 j:1');
     await toEnd(page);

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -152,7 +152,7 @@ test('concept page links load and play examples', async ({ page }) => {
 });
 
 test('no axe violations while flipping, in the dark theme', async ({ page }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+  await chooseTheme(page, 'dark');
   await fast(page);
   await op(page, 'Insert', '30 10 70 50');
   await page.getByRole('button', { name: 'Step back' }).click();

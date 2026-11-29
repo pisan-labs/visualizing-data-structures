@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -81,7 +81,7 @@ for (const theme of ['light', 'dark', 'contrast']) {
     'ALiBi: a linear penalty on scores (Press et al.)',
   ]) {
     test(`no axe violations, ${scheme.split(':')[0]} (${theme})`, async ({ page }) => {
-      await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+      await chooseTheme(page, theme);
       await option(page, scheme);
       await op(page, 'Load', 'the dog saw the ball and it');
       await op(page, 'Encode positions');

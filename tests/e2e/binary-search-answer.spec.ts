@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const input = (page: Page) => page.getByLabel('d or k, or values', { exact: true });
@@ -89,7 +89,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations on a finished search (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await run(page, 'Search', '3');
     await settled(page);
     const results = await new AxeBuilder({ page })
@@ -99,7 +99,7 @@ for (const theme of ['light', 'dark', 'contrast']) {
   });
 
   test(`no axe violations trying every gap upward (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await options(page, 'Every answer upward, O(n · range)', 'Largest gap between k items');
     await run(page, 'Search', '3');
     await settled(page);

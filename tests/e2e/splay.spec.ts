@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -72,7 +72,7 @@ test('the delete option switches to deleting as in a BST', async ({ page }) => {
 
 for (const theme of ['dark', 'contrast']) {
   test(`no axe violations mid-splay and no sideways scroll (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await op(page, 'Insert', '10 20 30 40 50 60');
     await toEnd(page);
     await op(page, 'Search', '10');

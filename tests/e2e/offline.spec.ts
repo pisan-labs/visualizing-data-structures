@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 /**
  * The offline app: the web app manifest, the service worker (src/pwa/sw.js) and the two notices
@@ -139,7 +139,7 @@ function cachedUrls(page: Page, prefix: string): Promise<string[]> {
 
 async function axeInEveryTheme(page: Page): Promise<void> {
   for (const theme of ['light', 'dark', 'contrast']) {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await settled(page);
     const results = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
@@ -453,7 +453,7 @@ test.describe('with the service worker', () => {
         expect(await controllerVersion(page)).toBe(old);
         expect(await overflow(page)).toBeLessThanOrEqual(0);
         for (const theme of ['light', 'dark', 'contrast']) {
-          await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+          await chooseTheme(page, theme);
           await settled(page);
           const results = await new AxeBuilder({ page })
             .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])

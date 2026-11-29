@@ -588,3 +588,5 @@
 2026-11-17 [code] Credits under each page take that page's column (app.css --col-*; on path pages they sat at the far left, owner report); path pages get a 16px side margin on phones; CI skips pushes that only change root *.md notes or docs/
 
 2026-11-17 [note] Deployed 18:19 UTC on Yusuf's "deploy" (CI 44127973561 green): main 732e4bf..d83c070 (credits aligned with each page's column, path pages get a phone margin, analytics script with masking and data-mask). Live bundle matches the local build; 282 addresses 200 with footer and mark once; credits line up on a path, the catalog, #lists and a visualization; no account requests
+
+2026-11-28 [code] HintWise's light and dark mode switch in the header, before the account menu, in place of the Theme menu (src/lib/hw-theme.js, unchanged from claude-built-apps 1975ac1, sha256 pinned in src/theme.test.ts); high contrast stays, as a checkbox at the foot of every page; the dark set is screen only, so paper prints light; Space on the switch clicks it rather than playing (keyPlace looks inside a shadow root).

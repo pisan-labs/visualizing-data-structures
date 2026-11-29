@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -86,7 +86,7 @@ test('the page opens on a full 4 × 4 run and fits the screen', async ({ page })
 
 for (const theme of ['dark', 'contrast']) {
   test(`no axe violations mid-run (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await multiply(page, '1 2; 3 4 * 5 6; 7 8');
     for (let i = 0; i < 4; i++) await page.getByRole('button', { name: 'Step back' }).click();
     await settled(page);

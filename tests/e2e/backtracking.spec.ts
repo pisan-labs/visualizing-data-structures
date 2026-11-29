@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -134,7 +134,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 
 for (const theme of ['dark', 'contrast']) {
   test(`no axe violations mid-search with pruning (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await loadExample(page, 'Subsets with sum 9, pruned');
     for (let i = 0; i < 14; i++) await page.getByRole('button', { name: 'Step forward' }).click();
     await expect(stage(page).locator('rect.ghost').first()).toBeVisible();

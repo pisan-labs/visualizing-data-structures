@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -58,7 +58,7 @@ test('insert case 1 recolors, and the root ends up black', async ({ page }) => {
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`black and red nodes differ in lightness, not only in hue (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await op(page, 'Insert', '50 30');
     await toEnd(page);
     // The drawing tweens to the last step on the next animation frames: wait for both nodes.
@@ -109,7 +109,7 @@ test('a practice set loads and plays an answer', async ({ page }) => {
 
 for (const theme of ['dark', 'contrast']) {
   test(`no axe violations mid-fixup and no sideways scroll (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await option(page, 'Draw the NIL leaves');
     await op(page, 'Insert', '90 30 80 20 50 70');
     await toEnd(page);

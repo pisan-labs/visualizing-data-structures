@@ -6,7 +6,7 @@ import ts from 'typescript-eslint';
 import svelteConfig from './svelte.config.js';
 
 export default defineConfig(
-  // public/hw-events.js is the HintWise platform's analytics script, copied byte for byte.
+  // public/hw-events.js and src/lib/hw-theme.js are HintWise platform files, copied byte for byte.
   {
     ignores: [
       'dist/',
@@ -15,6 +15,8 @@ export default defineConfig(
       'test-results/',
       '.claude/',
       'public/hw-events.js',
+      'src/lib/hw-theme.js',
+      'src/lib/hw-theme.d.ts',
     ],
   },
   js.configs.recommended,

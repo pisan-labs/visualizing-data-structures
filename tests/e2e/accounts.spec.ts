@@ -82,7 +82,9 @@ test.describe('accounts off', () => {
     });
     await page.goto('/stack-array/');
     await expect(page.getByRole('heading', { name: 'Stack (array)' })).toBeVisible();
-    await expect(header(page).getByRole('combobox', { name: 'Theme' })).toBeVisible();
+    await expect(
+      header(page).getByRole('button', { name: /^Switch to (dark|light) mode$/ }),
+    ).toBeVisible();
     await expect(signIn(page)).toHaveCount(0);
     await examplesTab(page);
     await expect(page.getByText('Saved in this browser only.')).toBeVisible();

@@ -74,7 +74,11 @@
     widgetId = turnstile.render(widgetBox, {
       sitekey: siteKey,
       action: 'sign-in',
-      theme: prefs.theme === 'dark' ? 'dark' : prefs.theme === 'auto' ? 'auto' : 'light',
+      // Turnstile's own dark style in dark mode; its light one in light and high contrast.
+      theme:
+        prefs.theme !== 'contrast' && document.documentElement.dataset.theme === 'dark'
+          ? 'dark'
+          : 'light',
       size: widgetBox.clientWidth < 300 ? 'compact' : 'normal',
       callback: (token) => void request(challenged, token),
       'error-callback': () => {
@@ -594,30 +598,31 @@
   .g-dark {
     display: none;
   }
-  :global(:root[data-theme='dark']) .gsi,
-  :global(:root[data-theme='contrast']) .gsi {
-    border-color: #8e918f;
-    background: #131314;
-    color: #e3e3e3;
-  }
-  :global(:root[data-theme='dark']) .g-light,
-  :global(:root[data-theme='contrast']) .g-light {
-    display: none;
-  }
-  :global(:root[data-theme='dark']) .g-dark,
-  :global(:root[data-theme='contrast']) .g-dark {
-    display: inline-flex;
-  }
-  @media (prefers-color-scheme: dark) {
-    :global(:root:not([data-theme='light']):not([data-theme='contrast'])) .gsi {
+  /* Google's dark button in dark mode (high contrast is drawn over the dark mode): the switch's
+     data-theme, or the device setting before it is set. Screens only; paper takes the light set. */
+  @media screen {
+    :global(:root[data-theme='dark']) .gsi {
       border-color: #8e918f;
       background: #131314;
       color: #e3e3e3;
     }
-    :global(:root:not([data-theme='light']):not([data-theme='contrast'])) .g-light {
+    :global(:root[data-theme='dark']) .g-light {
       display: none;
     }
-    :global(:root:not([data-theme='light']):not([data-theme='contrast'])) .g-dark {
+    :global(:root[data-theme='dark']) .g-dark {
+      display: inline-flex;
+    }
+  }
+  @media screen and (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .gsi {
+      border-color: #8e918f;
+      background: #131314;
+      color: #e3e3e3;
+    }
+    :global(:root:not([data-theme='light'])) .g-light {
+      display: none;
+    }
+    :global(:root:not([data-theme='light'])) .g-dark {
       display: inline-flex;
     }
   }

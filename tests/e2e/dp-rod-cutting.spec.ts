@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -78,7 +78,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 });
 
 test('no axe violations while cutting (dark)', async ({ page }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+  await chooseTheme(page, 'dark');
   await press(page, 'Fill the table');
   await press(page, 'Cut the rod');
   await toEnd(page);

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -59,7 +59,7 @@ test('removing the only node clears both pointers', async ({ page }) => {
 });
 
 test('a two-way link step has no axe violations in dark mode', async ({ page }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+  await chooseTheme(page, 'dark');
   await openExample(page, 'Adding and removing at both ends', '3. addFirst(5)');
   await page.getByRole('button', { name: 'Step back' }).click();
   await settled(page);

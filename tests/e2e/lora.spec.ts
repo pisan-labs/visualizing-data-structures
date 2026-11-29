@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
-import { axeFindings, emptyStart, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled, showMe } from './helpers';
 
 const rankOne = JSON.parse(fs.readFileSync('src/viz/lora/examples/rank-one-target.json', 'utf8'));
 
@@ -72,7 +72,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations on a trained adapter (${theme})`, async ({ page }) => {
     await ready(page, link(rankOne));
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await toEnd(page);
     await settled(page);
     const results = await new AxeBuilder({ page })

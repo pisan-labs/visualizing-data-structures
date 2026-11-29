@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings } from './helpers';
+import { axeFindings, chooseTheme } from './helpers';
 
 const recent = (page: Page) => page.getByRole('region', { name: 'Pick up where you left off' });
 const timeline = (page: Page) => page.getByRole('slider', { name: 'Timeline' });
@@ -103,7 +103,7 @@ test('the Back button shows the page just left', async ({ page }) => {
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`recent pages have no axe violations and fit (${theme})`, async ({ page }) => {
     await page.goto('/linked-list/');
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await expect(page.locator('.stage')).toBeVisible();
     await page.goto('/dijkstra/');
     // A page that never finished loading is not worth reopening; this one did.

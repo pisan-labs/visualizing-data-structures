@@ -1,4 +1,8 @@
-/* Design tokens. Light is the default; dark follows the system unless a theme is chosen. */
+/* Design tokens. Light is the default. Dark comes from the light and dark mode switch
+   (data-theme="dark" on <html>, set before the first paint by the head script in index.html), or
+   from the device setting when no choice is stored or scripts do not run: the same values twice,
+   both for screens only, so a printout uses the light set. High contrast (data-contrast="high",
+   the footer's checkbox or an embed's theme=contrast) is drawn over the dark mode. */
 :root {
   /* Page columns (border-box, 16px side padding included). The site footer's credits take the
      column of the page they are on (App.svelte, data-col), so the two cannot drift apart. */
@@ -47,8 +51,8 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):not([data-theme='contrast']) {
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
     --bg: #0f1216;
     --surface: #171b21;
     --surface-2: #1f252d;
@@ -84,80 +88,99 @@
   }
 }
 
-:root[data-theme='dark'] {
-  --bg: #0f1216;
-  --surface: #171b21;
-  --surface-2: #1f252d;
-  --text: #e6e9ee;
-  --text-2: #a9b2bf;
-  --line: #333b46;
-  --line-strong: #5d6878;
-  --accent: #7aa2ff;
-  --accent-text: #0f1216;
-  --focus: #7aa2ff;
-  --c-active: #7aa2ff;
-  --c-compare: #f0b45a;
-  --c-visit: #4fc7d9;
-  --c-new: #5ccf7f;
-  --c-done: #5ccf7f;
-  --c-remove: #ff9a5c;
-  --c-found: #c49bff;
-  --c-error: #ff7b7b;
-  --c-stale: #8b95a3;
-  --c-g1: #5fb4ee;
-  --c-g2: #ff9452;
-  --c-g3: #4fd1a5;
-  --c-g4: #f39ccb;
-  --c-g5: #e2c04a;
-  --c-g6: #b8a2ff;
-  --c-g7: #55d3e3;
-  --c-g8: #ff7593;
-  --cell-live: #1d232b;
-  --cell-empty: #141820;
-  --code-hl: #23324f;
-  --shadow: none;
-  color-scheme: dark;
+@media screen {
+  :root[data-theme='dark'] {
+    --bg: #0f1216;
+    --surface: #171b21;
+    --surface-2: #1f252d;
+    --text: #e6e9ee;
+    --text-2: #a9b2bf;
+    --line: #333b46;
+    --line-strong: #5d6878;
+    --accent: #7aa2ff;
+    --accent-text: #0f1216;
+    --focus: #7aa2ff;
+    --c-active: #7aa2ff;
+    --c-compare: #f0b45a;
+    --c-visit: #4fc7d9;
+    --c-new: #5ccf7f;
+    --c-done: #5ccf7f;
+    --c-remove: #ff9a5c;
+    --c-found: #c49bff;
+    --c-error: #ff7b7b;
+    --c-stale: #8b95a3;
+    --c-g1: #5fb4ee;
+    --c-g2: #ff9452;
+    --c-g3: #4fd1a5;
+    --c-g4: #f39ccb;
+    --c-g5: #e2c04a;
+    --c-g6: #b8a2ff;
+    --c-g7: #55d3e3;
+    --c-g8: #ff7593;
+    --cell-live: #1d232b;
+    --cell-empty: #141820;
+    --code-hl: #23324f;
+    --shadow: none;
+    color-scheme: dark;
+  }
 }
 
-:root[data-theme='contrast'] {
-  --bg: #000000;
-  --surface: #000000;
-  --surface-2: #111111;
-  --text: #ffffff;
-  --text-2: #e0e0e0;
-  --line: #ffffff;
-  --line-strong: #ffffff;
-  --accent: #ffd400;
-  --accent-text: #000000;
-  --focus: #ffd400;
-  --c-active: #00e5ff;
-  --c-compare: #ffd400;
-  --c-visit: #00e5ff;
-  --c-new: #00ff66;
-  --c-done: #00ff66;
-  --c-remove: #ff9a00;
-  --c-found: #ff66ff;
-  --c-error: #ff4d4d;
-  --c-stale: #b0b0b0;
-  --c-g1: #5fb4ee;
-  --c-g2: #ff9452;
-  --c-g3: #4fd1a5;
-  --c-g4: #f39ccb;
-  --c-g5: #e2c04a;
-  --c-g6: #b8a2ff;
-  --c-g7: #55d3e3;
-  --c-g8: #ff7593;
-  --cell-live: #000000;
-  --cell-empty: #000000;
-  --code-hl: #333300;
-  --shadow: none;
-  color-scheme: dark;
+@media screen {
+  :root[data-contrast='high'] {
+    --bg: #000000;
+    --surface: #000000;
+    --surface-2: #111111;
+    --text: #ffffff;
+    --text-2: #e0e0e0;
+    --line: #ffffff;
+    --line-strong: #ffffff;
+    --accent: #ffd400;
+    --accent-text: #000000;
+    --focus: #ffd400;
+    --c-active: #00e5ff;
+    --c-compare: #ffd400;
+    --c-visit: #00e5ff;
+    --c-new: #00ff66;
+    --c-done: #00ff66;
+    --c-remove: #ff9a00;
+    --c-found: #ff66ff;
+    --c-error: #ff4d4d;
+    --c-stale: #b0b0b0;
+    --c-g1: #5fb4ee;
+    --c-g2: #ff9452;
+    --c-g3: #4fd1a5;
+    --c-g4: #f39ccb;
+    --c-g5: #e2c04a;
+    --c-g6: #b8a2ff;
+    --c-g7: #55d3e3;
+    --c-g8: #ff7593;
+    --cell-live: #000000;
+    --cell-empty: #000000;
+    --code-hl: #333300;
+    --shadow: none;
+    color-scheme: dark;
+  }
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* The light and dark mode switch (hw-theme.js draws the button): its 44px place is kept before
+   the script runs, and it is left off paper, which always takes the light set. */
+hw-theme-toggle:not([hidden]) {
+  display: inline-flex;
+  flex: none;
+  width: var(--hw-theme-toggle-size, 44px);
+  height: var(--hw-theme-toggle-size, 44px);
+}
+
+@media print {
+  hw-theme-toggle {
+    display: none !important;
+  }
 }
 
 html {

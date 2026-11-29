@@ -2,11 +2,11 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
-import { axeFindings, emptyStart, settled } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled } from './helpers';
 
 async function bst(page: Page, theme: 'light' | 'dark' | 'contrast') {
   await page.goto(emptyStart('bst'));
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+  await chooseTheme(page, theme);
   await page.getByRole('combobox', { name: 'Speed' }).selectOption('4');
   await page.getByLabel('Key', { exact: true }).fill('40 20 60 10 30');
   await page.getByRole('button', { name: 'Insert', exact: true }).click();

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -54,7 +54,7 @@ test('popping an empty stack underflows', async ({ page }) => {
 });
 
 test('the garbage step has no axe violations in dark mode', async ({ page }) => {
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+  await chooseTheme(page, 'dark');
   await fast(page);
   await push(page, '5 6');
   await expect(narration(page)).toContainText('6 is on top', { timeout: 10_000 });

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -139,7 +139,7 @@ test('no horizontal scrolling, even with long lines of real code', async ({ page
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await push(page, '5');
     await settled(page);
     const results = await new AxeBuilder({ page })

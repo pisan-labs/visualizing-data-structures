@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled } from './helpers';
+import { axeFindings, chooseTheme, settled } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -77,7 +77,7 @@ test('the counted row drawing has no axe violations', async ({ page }) => {
   await page.getByText('Options').click();
   await page.getByLabel('Keep a count of the items').check();
   await page.getByLabel('As a row, the way it sits in memory').check();
-  await page.getByRole('combobox', { name: 'Theme' }).selectOption('contrast');
+  await chooseTheme(page, 'contrast');
   await add(page, 'first', '5');
   await settled(page);
   const results = await new AxeBuilder({ page })

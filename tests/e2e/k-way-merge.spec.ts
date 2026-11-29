@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, settled, showMe } from './helpers';
+import { axeFindings, chooseTheme, settled, showMe } from './helpers';
 
 const narration = (page: Page) => page.locator('.narration p');
 const stage = (page: Page) => page.locator('.stage > svg');
@@ -84,7 +84,7 @@ test('a practice question is graded and Show me plays the answer', async ({ page
 
 for (const theme of ['light', 'dark', 'contrast']) {
   test(`no axe violations mid-merge (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await merge(page);
     for (let i = 0; i < 10; i++)
       await page.getByRole('button', { name: 'Step back' }).click({ force: true });
@@ -96,7 +96,7 @@ for (const theme of ['light', 'dark', 'contrast']) {
   });
 
   test(`no axe violations merging in pairs (${theme})`, async ({ page }) => {
-    await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+    await chooseTheme(page, theme);
     await options(page, 'Merge in pairs, round by round, O(n log k)');
     await merge(page);
     for (let i = 0; i < 5; i++)

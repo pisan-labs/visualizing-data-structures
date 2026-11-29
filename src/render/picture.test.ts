@@ -14,24 +14,29 @@ import {
 import type { Scene, Shape } from './scene';
 import { LAPTOP_STAGE } from './stage';
 
-/** The design tokens of one theme, read from src/app.css as the browser would. */
+/**
+ * The design tokens of one theme, read from src/app.css as the browser would: every theme starts
+ * from the light tokens; dark overrides some (the switch's block, data-theme="dark"); high
+ * contrast is drawn over the dark mode (data-contrast="high"), so it overrides the dark set.
+ */
 function themeVars(theme: 'light' | 'dark' | 'contrast'): Record<string, string> {
   const css = fs.readFileSync('src/app.css', 'utf8');
-  const selector = {
-    light: ':root {',
-    dark: ":root[data-theme='dark'] {",
-    contrast: ":root[data-theme='contrast'] {",
-  }[theme];
   const read = (block: string) =>
     Object.fromEntries(
       [...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]),
     );
   const block = (sel: string) => {
     const start = css.indexOf(sel);
-    return css.slice(start, css.indexOf('\n}', start));
+    if (start < 0) throw new Error(`src/app.css has no ${sel}`);
+    // The block's own closing brace, at whatever indentation (it may sit inside @media screen).
+    return css.slice(start, css.indexOf('}', start));
   };
-  // Every theme starts from the light tokens and overrides some.
-  return { ...read(block(':root {')), ...read(block(selector)) };
+  const layers = {
+    light: [':root {'],
+    dark: [':root {', ":root[data-theme='dark'] {"],
+    contrast: [':root {', ":root[data-theme='dark'] {", ":root[data-contrast='high'] {"],
+  }[theme];
+  return Object.assign({}, ...layers.map((sel) => read(block(sel)))) as Record<string, string>;
 }
 
 /**
@@ -188,6 +193,17 @@ describe('reading colors', () => {
 });
 
 describe('the saved SVG', () => {
+  it('reads each theme from src/app.css, high contrast included', () => {
+    const light = themeVars('light');
+    const dark = themeVars('dark');
+    const contrast = themeVars('contrast');
+    expect(light['--surface']).toBe('#ffffff');
+    expect(dark['--surface']).not.toBe(light['--surface']);
+    expect(contrast['--surface']).toBe('#000000');
+    expect(contrast['--text']).toBe('#ffffff');
+    expect(contrast['--accent']).toBe('#ffd400');
+  });
+
   const pages = ['stack-array', 'bst', 'dijkstra', 'convex-hull'].map((id) =>
     vizzes.find((d) => d.id === id)!,
   );

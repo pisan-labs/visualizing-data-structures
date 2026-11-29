@@ -98,8 +98,8 @@ export function emptyStart(id: string): string {
 
 /**
  * Show the page in a theme. Light and dark come from the header's light and dark mode switch
- * (hw-theme.js, one round button that flips the page); high contrast is the footer's checkbox,
- * drawn over the dark mode.
+ * (hw-theme.js, one round button that flips the page); high contrast is the header's checkbox
+ * beside it, drawn over the dark mode.
  */
 export async function chooseTheme(page: Page, theme: string): Promise<void> {
   const html = page.locator('html');
@@ -108,6 +108,10 @@ export async function chooseTheme(page: Page, theme: string): Promise<void> {
     await contrast.check();
     await expect(html).toHaveAttribute('data-contrast', 'high');
     await expect(html).toHaveAttribute('data-theme', 'dark');
+    // And its colours are applied: the page is black.
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor))
+      .toBe('rgb(0, 0, 0)');
     return;
   }
   if (await contrast.isChecked()) await contrast.uncheck();

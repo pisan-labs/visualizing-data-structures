@@ -6,6 +6,11 @@
     <script>(function(){var t;try{t=localStorage.getItem('hw-theme')}catch{}if(t!=='light'&&t!=='dark')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})();</script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- StepWise's own, after the platform's: a stored high contrast choice (drawn over the
+         dark mode) before the first paint. An embed whose link fixes its theme is left to the
+         app. -->
+    <!-- prettier-ignore -->
+    <script>try{if(localStorage.getItem('stepwise:theme')==='"contrast"'&&!/[#&]theme=/.test(location.hash)){var r=document.documentElement;r.setAttribute('data-theme','dark');r.setAttribute('data-contrast','high')}}catch(e){}</script>
     <meta
       name="description"
       content="Interactive data structure and algorithm visualizations with step-by-step explanations."

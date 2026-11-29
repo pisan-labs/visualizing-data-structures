@@ -1,7 +1,7 @@
 /** Present mode's pointer and pen: ink over the stage that never moves the drawing. */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { axeFindings, emptyStart, settled } from './helpers';
+import { axeFindings, chooseTheme, emptyStart, settled } from './helpers';
 
 const drawing = (page: Page) => page.locator('.stage > svg');
 const ink = (page: Page) => page.locator('.stage .ink');
@@ -11,8 +11,10 @@ const tool = (page: Page, name: 'Pointer' | 'Pen' | 'Tools off') =>
 const timeline = (page: Page) => page.getByRole('slider', { name: 'Timeline' });
 
 /** Three pushes, played to the end, then Present mode. */
-async function presentStack(page: Page) {
+async function presentStack(page: Page, theme?: string) {
   await page.goto(emptyStart('stack-array'));
+  // Chosen before presenting, which hides the header that holds the controls.
+  if (theme) await chooseTheme(page, theme);
   await page.getByRole('combobox', { name: 'Speed' }).selectOption('4');
   await page.getByLabel('Value', { exact: true }).fill('1 2 3');
   await page.getByRole('button', { name: 'Push', exact: true }).click();
@@ -167,8 +169,7 @@ test('Escape turns the tool off before it leaves Present mode', async ({ page, i
 
 for (const theme of ['light', 'dark', 'contrast'] as const) {
   test(`the tools fit and pass axe (${theme})`, async ({ page }) => {
-    await presentStack(page);
-    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+    await presentStack(page, theme);
     await tool(page, 'Pen').click();
     await stroke(page);
     await expect(ink(page)).toHaveAttribute('data-strokes', '1');

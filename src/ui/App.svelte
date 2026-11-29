@@ -3,6 +3,7 @@
   import { account, openShared, startAccounts } from '../account/account.svelte';
   import { asAccountError, exampleOf } from '../account/backend';
   import { encodeExample } from '../engine/example';
+  import { readJson, removeJson, writeJson } from '../engine/storage';
   import type { AnyVizDef, SavedExample } from '../engine/types';
   import { REPO_URL, SITE_NAME } from '../site';
   import ListsRoute from '../lists/ListsRoute.svelte';
@@ -178,8 +179,31 @@
     return () => el.removeEventListener('click', switched);
   });
 
+  // High contrast is drawn over the dark mode, so the page cannot be in high contrast and light:
+  // when the switch goes light in another tab (or by any other path than its own button, which
+  // the listener above already hears), high contrast gives way, as a click on the switch does.
+  $effect(() => {
+    if (embedTheme) return;
+    const changed = (e: Event) => {
+      const now = (e as CustomEvent<{ theme?: string }>).detail?.theme;
+      if (untrack(() => prefs.theme) === 'contrast' && now === 'light') setPref('theme', 'light');
+    };
+    document.addEventListener('hw-themechange', changed);
+    return () => document.removeEventListener('hw-themechange', changed);
+  });
+
+  // The header's "High contrast" checkbox. Turning it on remembers the light, dark or device
+  // choice it replaces (in this browser), and turning it off goes back to that choice.
+  const CONTRAST_FROM = 'theme-before-contrast';
   function setContrast(on: boolean) {
-    setPref('theme', on ? 'contrast' : (hwTheme()?.get() ?? 'dark'));
+    if (on) {
+      if (prefs.theme !== 'contrast') writeJson(CONTRAST_FROM, prefs.theme);
+      setPref('theme', 'contrast');
+      return;
+    }
+    const before = readJson<string>(CONTRAST_FROM, 'auto');
+    removeJson(CONTRAST_FROM);
+    setPref('theme', before === 'light' || before === 'dark' ? before : 'auto');
   }
 </script>
 
@@ -207,7 +231,17 @@
       <span class="word">Step<span class="w">Wise</span></span>
     </a>
     <div class="tools">
-      <!-- The light and dark mode switch, before the account controls. -->
+      <!-- High contrast, beside the light and dark mode switch; the switch comes right before the
+           account controls. On a phone the label is shortened on screen; its name stays whole. -->
+      <label class="contrast">
+        <input
+          type="checkbox"
+          checked={prefs.theme === 'contrast'}
+          onchange={(e) => setContrast(e.currentTarget.checked)}
+        />
+        <span class="long">High contrast</span><span class="short" aria-hidden="true">Contrast</span
+        >
+      </label>
       <hw-theme-toggle bind:this={themeToggle}></hw-theme-toggle>
       {#if account.enabled}<AccountMenu />{/if}
     </div>
@@ -271,16 +305,6 @@
 {#if !embed}
   <footer class="site" data-col={col}>
     {#if route.kind === 'catalog'}<OfflineDownload />{/if}
-    <p class="display">
-      <label>
-        <input
-          type="checkbox"
-          checked={prefs.theme === 'contrast'}
-          onchange={(e) => setContrast(e.currentTarget.checked)}
-        />
-        High contrast
-      </label>
-    </p>
     <p>
       Code under the MIT license, text under CC BY 4.0. <a href={REPO_URL}>Source on GitHub</a>.
     </p>
@@ -348,12 +372,42 @@
     gap: 8px;
   }
 
-  .display label {
+  .contrast {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-height: 44px;
+    font-size: 0.9rem;
+    color: var(--text);
     cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .contrast input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .contrast .short {
+    display: none;
+  }
+
+  /* A phone: "Contrast" on screen, "High contrast" still its name. */
+  @media (max-width: 520px) {
+    .contrast .long {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .contrast .short {
+      display: inline;
+    }
   }
 
   main:focus {

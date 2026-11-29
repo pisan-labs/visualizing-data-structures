@@ -213,7 +213,8 @@ test.describe('signed in', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => callsTo(mock, '/rest/v1/preferences', 'GET').length).toBe(1);
     const before = callsTo(mock, '/rest/v1/preferences', 'PATCH').length;
-    await chooseTheme(page, 'contrast');
+    // The click itself, so the clock starts at the change (chooseTheme waits on more after it).
+    await page.getByRole('checkbox', { name: 'High contrast' }).check();
     const changed = Date.now();
     await page.waitForTimeout(1500);
     expect(callsTo(mock, '/rest/v1/preferences', 'PATCH')).toHaveLength(before);

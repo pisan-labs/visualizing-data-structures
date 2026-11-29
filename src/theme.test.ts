@@ -59,8 +59,42 @@ describe('the light and dark mode switch', () => {
     expect(header.match(/<hw-theme-toggle\b/g)).toHaveLength(1);
     expect(header.indexOf('<hw-theme-toggle')).toBeLessThan(header.indexOf('<AccountMenu'));
     expect(app).not.toMatch(/name: 'Theme'|<select[^>]*\bvalue=\{prefs\.theme\}/);
-    // High contrast stays a choice, as a checkbox, not a second theme switch.
-    expect(app).toMatch(/type="checkbox"\s+checked=\{prefs\.theme === 'contrast'\}/);
+  });
+
+  it('high contrast is a checkbox in the header, right before the switch, and only there', () => {
+    // Where the theme menu was: the third Tab stop, after the skip link and the home link.
+    const app = read('src/ui/App.svelte');
+    const header = app.slice(app.indexOf('<header class="site">'), app.indexOf('</header>'));
+    const box = /type="checkbox"\s+checked=\{prefs\.theme === 'contrast'\}/;
+    expect(header).toMatch(box);
+    expect(app.match(new RegExp(box.source, 'g'))).toHaveLength(1);
+    const at = header.search(box);
+    expect(at).toBeLessThan(header.indexOf('<hw-theme-toggle'));
+    expect(header.slice(at, header.indexOf('<hw-theme-toggle'))).not.toMatch(
+      /<(a|button|input|select)\b(?![^>]*type="checkbox")/,
+    );
+    // Its name is "High contrast" at every width (the phone's shorter "Contrast" is hidden from
+    // assistive technology), and it is 44px tall.
+    expect(header).toMatch(/<span class="long">High contrast<\/span>/);
+    expect(header).toMatch(/<span class="short" aria-hidden="true"/);
+    expect(app).toMatch(/\.contrast \{[^}]*min-height: 44px/);
+    // Turning it off goes back to the choice it replaced.
+    expect(app).toMatch(/writeJson\(CONTRAST_FROM, prefs\.theme\)/);
+  });
+
+  it("a stored high contrast choice is applied before the first paint, by StepWise's own step", () => {
+    const head = html.slice(html.indexOf('<head>') + 6, html.indexOf('</head>'));
+    const scripts = [...head.matchAll(/<script>([^<]*)<\/script>/g)];
+    const own = scripts.find((m) => m[1]!.includes('stepwise:theme'));
+    expect(own).toBeTruthy();
+    // After the platform's snippet, before any stylesheet, and the snippet itself unchanged.
+    expect(head.indexOf(own![0])).toBeGreaterThan(head.indexOf(scripts[0]![0]));
+    const stylesheet = head.search(/<link[^>]+stylesheet|<style/);
+    expect(stylesheet === -1 || head.indexOf(own![0]) < stylesheet).toBe(true);
+    expect(own![1]).toContain(`localStorage.getItem('stepwise:theme')==='"contrast"'`);
+    expect(own![1]).toContain("setAttribute('data-contrast','high')");
+    expect(own![1]).toContain("setAttribute('data-theme','dark')");
+    expect(own![1]).toMatch(/^try\{/);
   });
 
   it('the two dark blocks hold the same values', () => {

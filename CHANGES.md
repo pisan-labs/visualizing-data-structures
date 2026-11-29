@@ -592,3 +592,5 @@
 2026-11-28 [code] HintWise's light and dark mode switch in the header, before the account menu, in place of the Theme menu (src/lib/hw-theme.js, unchanged from claude-built-apps 1975ac1, sha256 pinned in src/theme.test.ts); high contrast stays, as a checkbox at the foot of every page; the dark set is screen only, so paper prints light; Space on the switch clicks it rather than playing (keyPlace looks inside a shadow root).
 
 2026-11-29 [code] Theme review r1: high contrast back in the header, right before the switch (3rd Tab stop), off restores the previous light or dark, applied before first paint; footer copy removed; tests check high contrast again
+
+2026-11-29 [code] Theme review r2: a device change no longer turns high contrast off (high contrast stores dark in the switch); another tab's theme change is followed from storage, never written back; tests for both

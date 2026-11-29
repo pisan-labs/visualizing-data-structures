@@ -2,7 +2,7 @@
    (data-theme="dark" on <html>, set before the first paint by the head script in index.html), or
    from the device setting when no choice is stored or scripts do not run: the same values twice,
    both for screens only, so a printout uses the light set. High contrast (data-contrast="high",
-   the footer's checkbox or an embed's theme=contrast) is drawn over the dark mode. */
+   the header's checkbox or an embed's theme=contrast) is drawn over the dark mode. */
 :root {
   /* Page columns (border-box, 16px side padding included). The site footer's credits take the
      column of the page they are on (App.svelte, data-col), so the two cannot drift apart. */

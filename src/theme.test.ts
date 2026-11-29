@@ -82,6 +82,15 @@ describe('the light and dark mode switch', () => {
     expect(app).toMatch(/writeJson\(CONTRAST_FROM, prefs\.theme\)/);
   });
 
+  it("only the reader's click makes a choice: no theme-change listener writes one", () => {
+    const app = read('src/ui/App.svelte');
+    // Another tab's change is followed from storage, never written back here; the device's
+    // setting moving the switch (hw-themechange) is not the reader's choice.
+    expect(app).toMatch(/addEventListener\('storage', follow\)/);
+    expect(app).toMatch(/followStoredPref\('theme'\)/);
+    expect(app).not.toMatch(/addEventListener\('hw-themechange', (?!fix\b)/);
+  });
+
   it("a stored high contrast choice is applied before the first paint, by StepWise's own step", () => {
     const head = html.slice(html.indexOf('<head>') + 6, html.indexOf('</head>'));
     const scripts = [...head.matchAll(/<script>([^<]*)<\/script>/g)];

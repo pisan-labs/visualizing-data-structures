@@ -17,7 +17,7 @@
   import OfflineDownload from './OfflineDownload.svelte';
   import PageUnavailable from './PageUnavailable.svelte';
   import { parseLocation } from './route';
-  import { notices, notify, prefs, setPref } from './state.svelte';
+  import { followStoredPref, notices, notify, prefs, setPref } from './state.svelte';
   import VizPage from './VizPage.svelte';
 
   // Before reading the address: a sign-in that came back puts the reader's page back first.
@@ -159,9 +159,12 @@
     }
     // "Auto" on arrival leaves the switch as it is (it already follows the device unless this
     // browser holds a choice); "Auto" chosen later, from the account, hands back to the device.
+    // Light, dark and high contrast are stored in the switch even when the page already shows
+    // them, so the device's setting cannot move the page away from the reader's choice (high
+    // contrast stores dark: a device going light leaves it on).
     if (mode === null) {
       if (!first) api.set(null);
-    } else if (api.get() !== mode || first) api.set(mode);
+    } else api.set(mode);
   });
 
   // A click (or Enter or Space) on the switch: the button inside has already flipped the page,
@@ -179,17 +182,17 @@
     return () => el.removeEventListener('click', switched);
   });
 
-  // High contrast is drawn over the dark mode, so the page cannot be in high contrast and light:
-  // when the switch goes light in another tab (or by any other path than its own button, which
-  // the listener above already hears), high contrast gives way, as a click on the switch does.
+  // Another tab of StepWise changed the theme (high contrast turned on or off there, or its
+  // switch clicked): follow what that tab stored, without storing it again, so a choice made
+  // there (the device's, too) is not overwritten here. Only the reader's own click on the switch
+  // and the checkbox make a choice; a change of the device's setting never does.
   $effect(() => {
     if (embedTheme) return;
-    const changed = (e: Event) => {
-      const now = (e as CustomEvent<{ theme?: string }>).detail?.theme;
-      if (untrack(() => prefs.theme) === 'contrast' && now === 'light') setPref('theme', 'light');
+    const follow = (e: StorageEvent) => {
+      if (e.key === 'stepwise:theme' || e.key === null) followStoredPref('theme');
     };
-    document.addEventListener('hw-themechange', changed);
-    return () => document.removeEventListener('hw-themechange', changed);
+    window.addEventListener('storage', follow);
+    return () => window.removeEventListener('storage', follow);
   });
 
   // The header's "High contrast" checkbox. Turning it on remembers the light, dark or device

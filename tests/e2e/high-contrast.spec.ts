@@ -1,7 +1,8 @@
 /**
  * High contrast: a checkbox in the header, right before the light and dark mode switch, where the
  * Theme menu used to be (the third Tab stop). It is drawn over the dark mode; turning it off goes
- * back to the light or dark mode the reader had before.
+ * back to the light or dark mode the reader had before, or to the device's. Only the reader turns
+ * it off: the device's setting changing never does.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { chooseTheme, emptyStart } from './helpers';
@@ -76,6 +77,90 @@ for (const [mode, device] of [
     await expect(html(page)).not.toHaveAttribute('data-contrast', 'high');
   });
 }
+
+/** What this browser holds for the theme: StepWise's choice and the switch's. */
+const storedThemes = (page: Page) =>
+  page.evaluate(() => ({
+    stepwise: localStorage.getItem('stepwise:theme'),
+    switch: localStorage.getItem('hw-theme'),
+  }));
+
+test('with nothing chosen, turning high contrast off goes back to the device', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(emptyStart('stack-array'));
+  await chooseTheme(page, 'contrast');
+  await contrast(page).uncheck();
+  await expect(html(page)).not.toHaveAttribute('data-contrast', 'high');
+  await expect(html(page)).toHaveAttribute('data-theme', 'dark');
+  expect(await storedThemes(page)).toEqual({ stepwise: '"auto"', switch: null });
+  // It follows the device again.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(html(page)).toHaveAttribute('data-theme', 'light');
+  expect(await storedThemes(page)).toEqual({ stepwise: '"auto"', switch: null });
+});
+
+test("the device's setting going light leaves high contrast on and stores nothing", async ({
+  page,
+}) => {
+  // A device on automatic appearance, dark in the evening; the reader never clicked the switch.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(emptyStart('stack-array'));
+  await chooseTheme(page, 'contrast');
+  const before = await storedThemes(page);
+  expect(before.stepwise).toBe('"contrast"');
+  // Morning: the device turns light while the page is open.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForTimeout(500);
+  await expect(html(page)).toHaveAttribute('data-contrast', 'high');
+  await expect(html(page)).toHaveAttribute('data-theme', 'dark');
+  await expect(contrast(page)).toBeChecked();
+  expect(await storedThemes(page)).toEqual(before);
+  await page.reload();
+  await expect(html(page)).toHaveAttribute('data-contrast', 'high');
+  await expect(contrast(page)).toBeChecked();
+});
+
+test('two tabs: turning high contrast off in one takes both back to the device, storing no choice', async ({
+  page,
+  context,
+}) => {
+  await page.goto(emptyStart('stack-array'));
+  await chooseTheme(page, 'contrast');
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(html(other)).toHaveAttribute('data-contrast', 'high');
+  await contrast(page).uncheck();
+  // The other tab follows: high contrast off, the device's light, and nothing written as light.
+  await expect(html(other)).not.toHaveAttribute('data-contrast', 'high');
+  await expect(html(other)).toHaveAttribute('data-theme', 'light');
+  await expect(contrast(other)).not.toBeChecked();
+  await other.waitForTimeout(500);
+  expect(await storedThemes(page)).toEqual({ stepwise: '"auto"', switch: null });
+  // Both still follow the device.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await other.emulateMedia({ colorScheme: 'dark' });
+  await expect(html(page)).toHaveAttribute('data-theme', 'dark');
+  await expect(html(other)).toHaveAttribute('data-theme', 'dark');
+  await page.reload();
+  await expect(html(page)).toHaveAttribute('data-theme', 'dark');
+  await expect(html(page)).not.toHaveAttribute('data-contrast', 'high');
+});
+
+test('two tabs: the switch clicked in one turns high contrast off in both', async ({
+  page,
+  context,
+}) => {
+  await page.goto(emptyStart('stack-array'));
+  await chooseTheme(page, 'contrast');
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(html(other)).toHaveAttribute('data-contrast', 'high');
+  await switchButton(page).click();
+  await expect(html(page)).toHaveAttribute('data-theme', 'light');
+  await expect(html(other)).toHaveAttribute('data-theme', 'light');
+  await expect(html(other)).not.toHaveAttribute('data-contrast', 'high');
+  expect(await storedThemes(other)).toEqual({ stepwise: '"light"', switch: 'light' });
+});
 
 test('the switch turns high contrast off and goes light', async ({ page }) => {
   await page.goto(emptyStart('stack-array'));

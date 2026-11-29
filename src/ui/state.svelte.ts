@@ -52,6 +52,14 @@ export function setPref<K extends PrefKey>(key: K, value: (typeof prefs)[K]): vo
 }
 
 /**
+ * Another tab changed a preference: show what it stored, without storing it again or counting it
+ * as a change made here (the tab that made it keeps the account in step).
+ */
+export function followStoredPref(key: PrefKey): void {
+  (prefs as Record<PrefKey, unknown>)[key] = readJson<unknown>(key, DEFAULTS[key]);
+}
+
+/**
  * The preferences stored in this browser, each with when it was set: `at` is null for one stored
  * before times were kept. Preferences never set here are left out. Values are as stored
  * (unchecked).

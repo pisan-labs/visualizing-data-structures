@@ -588,3 +588,5 @@
 2026-11-17 [code] Credits under each page take that page's column (app.css --col-*; on path pages they sat at the far left, owner report); path pages get a 16px side margin on phones; CI skips pushes that only change root *.md notes or docs/
 
 2026-11-17 [note] Deployed 18:19 UTC on Yusuf's "deploy" (CI 44127973561 green): main 732e4bf..d83c070 (credits aligned with each page's column, path pages get a phone margin, analytics script with masking and data-mask). Live bundle matches the local build; 282 addresses 200 with footer and mark once; credits line up on a path, the catalog, #lists and a visualization; no account requests
+
+2026-12-03 [code] public/hw-events.js updated to the platform copy of claude-built-apps #47 (sha256 60a5d0f1, pinned in src/analytics.test.ts): the path is made canonical before masking (runs of "/" collapsed, unreserved escapes decoded, an encoded slash cuts the rest to :id); no UI change. Branch fix/stepwise-analytics-mask, not deployed.

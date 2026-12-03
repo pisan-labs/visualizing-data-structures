@@ -33,7 +33,7 @@ describe('public/hw-events.js', () => {
   it('is the platform script, unchanged', () => {
     const text = readFileSync(new URL('../public/hw-events.js', import.meta.url));
     expect(createHash('sha256').update(text).digest('hex')).toBe(
-      'd2833162b9f18f9f2fdb36dbd62440c13ee26c6600200d8e55ad32b907f00633',
+      '60a5d0f1b298e7e2d9f2d64108bdc6a4543488d6abb60d5f3cb6506d20eba9ff',
     );
   });
   it('is loaded by index.html as app stepwise', () => {

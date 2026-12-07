@@ -2,6 +2,7 @@
  * Checks every visualization in the registry must pass. New visualizations get these for free.
  */
 import fc from 'fast-check';
+import { Lexer, marked } from 'marked';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -13,6 +14,7 @@ import { Timeline } from '../engine/timeline';
 import type { AnyVizDef, OpCall, Settings, StageSize, Value } from '../engine/types';
 import type { Shape } from '../render/scene';
 import { TYPICAL_STAGES } from '../render/stage';
+import { segmentsOf } from '../ui/explain';
 import { families } from './catalog';
 import { vizPaths, vizzes } from './all';
 
@@ -134,6 +136,25 @@ describe.each(vizzes.map((v) => [v.id, v] as const))('%s', (_id, def) => {
     expect(links.length).toBeGreaterThan(0);
     const ids = def.examples.map((e) => e.id);
     for (const l of links) expect(ids).toContain(l);
+  });
+
+  it('writes no raw HTML in the concept page', () => {
+    // The Learn tab and the static copy show raw HTML as text (src/ui/explain.ts), but a token
+    // such as </s> belongs in code marks, as the other pages write it.
+    const raw: string[] = [];
+    const collect = (t: { type: string; raw: string }) => {
+      if (t.type === 'html') raw.push(t.raw.trim());
+    };
+    marked.walkTokens(marked.lexer(def.explain.replace(/```check\n[\s\S]*?```/g, '')), collect);
+    for (const s of segmentsOf(def.explain))
+      if (s.kind === 'check')
+        for (const text of [
+          s.check.question,
+          s.check.explain,
+          ...s.check.options.map((o) => o.text),
+        ])
+          marked.walkTokens(Lexer.lexInline(text), collect);
+    expect(raw, 'write it in `code marks`').toEqual([]);
   });
 
   it('has no placeholder text in what learners read', () => {

@@ -4,7 +4,7 @@ Ask a language model a yes-or-no question and it may well say "yeah". Fine for a
 
 Constrained decoding does the second. Write what is allowed as a regular expression, compile it to a DFA, and at every step let the model choose only among the tokens that keep the text on a path to a match. Everything else gets a logit of −∞ before the softmax. Willard and Louf (2023) showed how to do it fast, by building an index from each DFA state to its allowed tokens once, and released it as the Outlines library. The model itself never changes. It still has no idea there is a regex.
 
-The model here is a toy that scores the next token from the one before it, with made-up logits, and it has been told to answer yes or no. Its vocabulary has 14 tokens: </s>, yeah, yes, ye, y, e, s, no, n, o, haha, ha, h and a.
+The model here is a toy that scores the next token from the one before it, with made-up logits, and it has been told to answer yes or no. Its vocabulary has 14 tokens: `</s>`, yeah, yes, ye, y, e, s, no, n, o, haha, ha, h and a.
 
 ## The idea
 
@@ -14,7 +14,7 @@ The model here is a toy that scores the next token from the one before it, with 
 | index | for every state q and token t, walk t's letters from q; σ(q) is the tokens that never fall off | Θ(\|Q\| · Σ\|t\|), once per regex |
 | mask | logits of tokens not in σ(q) become −∞ | Θ(V) per step |
 | choose | softmax over what is left; greedy, or draw with u | Θ(V) per step |
-| move | the DFA goes to where the token ends; stop at </s> | Θ(1) with the index |
+| move | the DFA goes to where the token ends; stop at `</s>` | Θ(1) with the index |
 
 V is the number of tokens, Σ\|t\| their letters in all, and m the length of the regex. [Show me](#play:yes-or-no)
 
@@ -26,7 +26,7 @@ Every state left can still reach q3. That matters: a token that stays on the DFA
 
 ## Tokens cross several moves
 
-The DFA reads letters; the model writes tokens. So the index walks each token letter by letter. From q0, yes reads y, e and s and ends in q3: one token, three moves. yeah reads y and e, then a has no move from q4, so yeah is masked. no ends in q3, n in q1. In [The index, built once](#example:build-index), σ(q0) is yes, ye, y, no and n, and every other state allows one token: q1 only o, q2 only e, q4 only s, and q3, which accepts, only </s>. Building it takes 71 lookups. After that, each step reads one row. [Show me](#play:build-index)
+The DFA reads letters; the model writes tokens. So the index walks each token letter by letter. From q0, yes reads y, e and s and ends in q3: one token, three moves. yeah reads y and e, then a has no move from q4, so yeah is masked. no ends in q3, n in q1. In [The index, built once](#example:build-index), σ(q0) is yes, ye, y, no and n, and every other state allows one token: q1 only o, q2 only e, q4 only s, and q3, which accepts, only `</s>`. Building it takes 71 lookups. After that, each step reads one row. [Show me](#play:build-index)
 
 ```check
 Q: In the DFA for yes|no, the text is "y" (state q2). Which tokens does σ(q2) allow?
@@ -41,9 +41,9 @@ The same walk handles loops. For (ha)+, haha from q0 reads h, a, h, a and goes r
 
 ## Masking and choosing
 
-At q0 the model's logits are yeah 3, yes 2.4, no 2, ha 1.6 and smaller ones. Without the mask, softmax gives yeah 0.34 and greedy writes yeah, then </s>. [Without the mask: yeah](#example:no-mask) ends with "yeah", which yes|no does not match.
+At q0 the model's logits are yeah 3, yes 2.4, no 2, ha 1.6 and smaller ones. Without the mask, softmax gives yeah 0.34 and greedy writes yeah, then `</s>`. [Without the mask: yeah](#example:no-mask) ends with "yeah", which yes|no does not match.
 
-With the mask, the nine tokens outside σ(q0) get −∞, and e to the minus infinity is 0. Softmax over the five left: yes 0.45, no 0.30, ye 0.11, and y and n the rest. Greedy takes yes, the DFA moves to q3, where only </s> is allowed, and the text is "yes". [Asked yes or no, it says yes](#example:yes-or-no). The probabilities of the allowed tokens keep their order and their ratios; they are just scaled up to add up to 1.
+With the mask, the nine tokens outside σ(q0) get −∞, and e to the minus infinity is 0. Softmax over the five left: yes 0.45, no 0.30, ye 0.11, and y and n the rest. Greedy takes yes, the DFA moves to q3, where only `</s>` is allowed, and the text is "yes". [Asked yes or no, it says yes](#example:yes-or-no). The probabilities of the allowed tokens keep their order and their ratios; they are just scaled up to add up to 1.
 
 ```check
 Q: After the mask only two tokens are left, with logits 2 and 1. What probability does the first get?
@@ -76,7 +76,7 @@ Avoid leaning on it to make answers right. The mask makes the text well formed, 
 
 - Masking by letters instead of tokens. The model writes tokens; one token can cross several moves, or fall off halfway.
 - Allowing a token that ends in a state that cannot reach an accepting state. Drop the dead state, so that every state left can still finish a match.
-- Allowing </s> anywhere. The end token is allowed only in an accepting state.
+- Allowing `</s>` anywhere. The end token is allowed only in an accepting state.
 - Setting masked logits to 0 instead of −∞. A logit of 0 is a real score, and the token can still be chosen.
 - Renormalizing by hand after the softmax. Softmax over the masked logits already gives allowed tokens that add up to 1.
 - Building the index at every step. It depends only on the regex and the vocabulary.

@@ -1,12 +1,13 @@
-import { marked } from 'marked';
-import { explainLessons, type Check } from '../ui/explain';
+import { CATALOG_INTRO, TEXT_LICENSE } from '../site';
+import { explainLessons, inlineMarkdown as inline, type Check } from '../ui/explain';
 
 /**
  * The HTML that scripts/prerender.mjs writes into each page: its own title and meta tags, a static
  * copy of what the app shows (the concept page, or the list of pages), and the sitemap. The app
  * empties its mount point before it starts (src/main.ts), so the static copy is for readers
- * without JavaScript and for crawlers; app.css hides it while scripting is on, so the page looks
- * as before while the app loads.
+ * without JavaScript and for crawlers. An inline script in index.html's head marks the page as
+ * running scripts, and app.css hides the copy on that mark, so the page looks as before while the
+ * app loads; where no script runs (scripts off, or blocked by an extension), the copy shows.
  */
 
 export const esc = (s: unknown): string =>
@@ -69,8 +70,6 @@ export function withoutAppLinks(html: string): string {
     .replace(/<p>\s*<\/p>\n?/g, '');
 }
 
-const inline = (s: string) => marked.parseInline(s, { async: false }) as string;
-
 /** A concept check as plain text: the question and its options, without the answer. */
 const staticCheck = (c: Check) =>
   `<div class="check"><p><strong>Check:</strong> ${inline(c.question)}</p>\n<ul>\n` +
@@ -100,13 +99,17 @@ export interface VizPageSource {
   explain: string;
 }
 
+/** The way back to the home page, as the app shows it above every page's title. */
+const backLink = `<p><a href="/">All visualizations</a></p>\n`;
+
 /** A visualization's page: its title, blurb and concept page. */
 export const vizStatic = (def: VizPageSource): string =>
   box(
-    `<h1>${esc(def.title)}</h1>\n<p>${esc(def.blurb)}</p>\n` +
+    backLink +
+      `<h1>${esc(def.title)}</h1>\n<p>${esc(def.blurb)}</p>\n` +
       `<p>This interactive visualization needs JavaScript.</p>\n` +
       `<div class="learn">\n${staticExplain(def.explain)}</div>\n` +
-      `<p>Text licensed under CC BY 4.0.</p>\n`,
+      `<p>${esc(TEXT_LICENSE)}</p>\n`,
   );
 
 export interface PathPageSource {
@@ -121,7 +124,8 @@ export interface PathPageSource {
 /** A learning path's page: who it is for, its intro, and every step as a link to its page. */
 export const pathStatic = (p: PathPageSource, titleOf: (viz: string) => string): string =>
   box(
-    `<p><a href="/">All visualizations</a></p>\n<p>${esc(p.audience)}</p>\n` +
+    backLink +
+      `<p>${esc(p.audience)}</p>\n` +
       `<h1>${esc(p.title)}</h1>\n<p>${esc(p.blurb)}</p>\n` +
       `<p>This learning path needs JavaScript.</p>\n<p>${esc(p.intro)}</p>\n` +
       p.stages
@@ -161,8 +165,7 @@ export function homeStatic(h: HomeSource): string {
     .filter((f) => f.items.length > 0);
   return box(
     `<h1>${esc(h.tagline)}</h1>\n` +
-      `<p>Pick a data structure and run operations on it. Every step comes with an explanation, ` +
-      `the pseudocode line that is running, and the values of the variables.</p>\n` +
+      `<p>${esc(CATALOG_INTRO)}</p>\n` +
       `<p>The interactive catalog needs JavaScript.</p>\n` +
       `<h2>Learning paths</h2>\n<ul>\n` +
       h.paths
@@ -183,15 +186,16 @@ export function homeStatic(h: HomeSource): string {
 /**
  * When each file last changed, from `git log --format=%x00%cI --name-only` (newest first).
  * Returns the newest date of the files under a prefix, or undefined if none is in the log.
- * In a shallow clone the oldest commit fetched lists every file, so a page that did not change in
- * the fetched history gets that commit's date: later than the truth, never earlier.
+ * Tests (`*.test.ts`) are left out: a change to one changes no page. Run it only on full history:
+ * in a shallow clone the oldest commit fetched lists every file, so most pages would get that
+ * commit's date, which moves with every build (scripts/prerender.mjs then writes no lastmod).
  */
 export function gitDates(log: string): (prefix: string) => string | undefined {
   const files = new Map<string, string>();
   for (const chunk of log.split('\0').slice(1)) {
     const [date, ...names] = chunk.split('\n');
     for (const f of names.map((n) => n.trim()).filter(Boolean))
-      if (!files.has(f)) files.set(f, date!.trim());
+      if (!files.has(f) && !/\.test\.[cm]?[jt]s$/.test(f)) files.set(f, date!.trim());
   }
   return (prefix) => {
     let best: string | undefined;
@@ -201,10 +205,53 @@ export function gitDates(log: string): (prefix: string) => string | undefined {
   };
 }
 
-/** The sitemap: every address with the date its page last changed. */
-export const sitemapXml = (urls: { loc: string; lastmod: string }[]): string =>
+/**
+ * The files that shape every page's HTML besides its own sources: the page template, the
+ * prerender and its static copy, the site's strings, the concept page's Markdown setup, and the
+ * HintWise footer. A change to one changes every page, so it dates every page.
+ */
+export const SHARED_SOURCES = [
+  'index.html',
+  'scripts/prerender.mjs',
+  'scripts/site-footer.html',
+  'src/prerender/',
+  'src/site.ts',
+  'src/ui/explain.ts',
+  'src/ui/lessons.ts',
+];
+
+/** Everything `git log` needs to read to date every page (the paths for `pageDates`). */
+export const DATED_SOURCES = ['src/viz', 'src/paths', ...SHARED_SOURCES];
+
+const newest = (dates: (string | undefined)[]) =>
+  dates.reduce<string | undefined>(
+    (best, d) => (d && (!best || Date.parse(d) > Date.parse(best)) ? d : best),
+    undefined,
+  );
+
+/**
+ * Each page's lastmod: the later of its own sources' last change and the shared files' (a
+ * visualization: its folder; a path: src/paths/ and the catalog, which gives its steps' titles).
+ * The home page lists every page, so it takes the newest of everything in the log.
+ */
+export function pageDates(changed: (prefix: string) => string | undefined) {
+  const shared = newest(SHARED_SOURCES.map(changed));
+  return {
+    home: changed(''),
+    path: newest([shared, changed('src/paths/'), changed('src/viz/catalog.ts')]),
+    viz: (id: string) => newest([shared, changed(`src/viz/${id}/`)]),
+  };
+}
+
+/** The sitemap: every address, with the date its page last changed where that is known. */
+export const sitemapXml = (urls: { loc: string; lastmod?: string }[]): string =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
   urls
-    .map((u) => `  <url><loc>${esc(u.loc)}</loc><lastmod>${u.lastmod}</lastmod></url>`)
+    .map(
+      (u) =>
+        `  <url><loc>${esc(u.loc)}</loc>` +
+        (u.lastmod ? `<lastmod>${esc(u.lastmod)}</lastmod>` : '') +
+        `</url>`,
+    )
     .join('\n') +
   `\n</urlset>\n`;

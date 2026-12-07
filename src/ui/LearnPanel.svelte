@@ -12,6 +12,7 @@
     type Progress,
   } from '../progress/progress';
   import ConceptCheck from './ConceptCheck.svelte';
+  import { TEXT_LICENSE } from '../site';
   import { explainLessons } from './explain';
   import { lessonSlug as slug, onReach } from './lessons';
   import { now, progress } from './progress.svelte';
@@ -135,7 +136,7 @@
   {/each}
 </article>
 
-<p class="license muted">Text licensed under CC BY 4.0.</p>
+<p class="license muted">{TEXT_LICENSE}</p>
 
 <style>
   .learn-tools {

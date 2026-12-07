@@ -19,8 +19,18 @@ const server = await createServer({
 try {
   const { vizzes } = await server.ssrLoadModule('/src/viz/all.ts');
   const { SITE_NAME, SITE_URL, TAGLINE } = await server.ssrLoadModule('/src/site.ts');
-  const { esc, setMeta, replaceOne, vizStatic, pathStatic, homeStatic, gitDates, sitemapXml } =
-    await server.ssrLoadModule('/src/prerender/pages.ts');
+  const {
+    esc,
+    setMeta,
+    replaceOne,
+    vizStatic,
+    pathStatic,
+    homeStatic,
+    gitDates,
+    pageDates,
+    DATED_SOURCES,
+    sitemapXml,
+  } = await server.ssrLoadModule('/src/prerender/pages.ts');
   const { families } = await server.ssrLoadModule('/src/viz/catalog.ts');
   // The HintWise footer every HintWise app carries, byte for byte, just before the last </body>
   // of every page (scripts/site-footer.html; the owner's wording, sent by the platform session,
@@ -40,6 +50,9 @@ try {
     replaceOne(html, mountPoint, `<div id="app">\n${inner}\n</div>`, 'app mount point');
   replaceOne(template, mountPoint, mountPoint, 'app mount point'); // throws unless there is one
 
+  const withCanonical = (html, url) =>
+    replaceOne(html, '</head>', `  <link rel="canonical" href="${url}" />\n  </head>`, '</head>');
+
   // A page of the app at /<dir>/ with its own title, description, preview tags, canonical URL
   // and static copy. A tag the page should set and cannot find fails the build.
   const writePage = (dir, name, blurb, inner) => {
@@ -55,13 +68,7 @@ try {
     html = setMeta(html, 'property', 'og:title', title);
     html = setMeta(html, 'property', 'og:description', blurb);
     html = setMeta(html, 'property', 'og:url', url);
-    html = replaceOne(
-      html,
-      '</head>',
-      `  <link rel="canonical" href="${url}" />\n  </head>`,
-      '</head>',
-    );
-    html = withStatic(html, inner);
+    html = withStatic(withCanonical(html, url), inner);
     fs.mkdirSync(path.join(dist, dir), { recursive: true });
     fs.writeFileSync(path.join(dist, dir, 'index.html'), html);
   };
@@ -80,12 +87,12 @@ try {
   }
   const pathDirs = paths.map((p) => `path/${p.id}`);
 
-  // The home page (also the page unknown addresses get, with a 404): the paths and every
-  // visualization as plain links.
+  // The home page (also the page unknown addresses get, with a 404, where search engines ignore
+  // the canonical link): the paths and every visualization as plain links.
   fs.writeFileSync(
     path.join(dist, 'index.html'),
     withStatic(
-      template,
+      withCanonical(template, `${SITE_URL}/`),
       homeStatic({ tagline: TAGLINE, paths, families, live: vizzes.map((d) => d.id) }),
     ),
   );
@@ -102,26 +109,35 @@ try {
   }
   fs.writeFileSync(path.join(dist, 'previews.json'), JSON.stringify(posters));
 
-  // Each address's lastmod: the last commit that touched the page's own sources (src/viz/<id>/;
-  // src/paths/ for the paths; anything under src/ for the home page), from one `git log`. Without
-  // git history (a source archive), the build's time.
+  // Each address's lastmod: the last commit that touched the page's own sources or the files
+  // that shape every page (src/prerender/pages.ts, pageDates), from one `git log`. It needs the
+  // whole history: a shallow clone (CI's checkout) or a source archive gets no lastmod at all,
+  // since the dates it would give are wrong, and so is the build's time. Netlify is said to clone
+  // the whole history, blobless (its staff on its forum, 2023; its docs do not say); in such a
+  // clone `--no-renames` keeps git from fetching file contents. Read the live sitemap after a
+  // deploy to see which it was.
+  const git = (args) =>
+    execFileSync('git', args, {
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
   let log = '';
   try {
-    log = execFileSync(
-      'git',
-      ['log', '--format=%x00%cI', '--name-only', '--no-renames', '--', 'src/viz', 'src/paths'],
-      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
-    );
+    if (git(['rev-parse', '--is-shallow-repository']).trim() === 'true')
+      console.warn(
+        'sitemap: a shallow clone, so no lastmod (its oldest commit would date most pages)',
+      );
+    else
+      log = git(['log', '--format=%x00%cI', '--name-only', '--no-renames', '--', ...DATED_SOURCES]);
   } catch {
-    console.warn('sitemap: no git history, so every lastmod is the build time');
+    console.warn('sitemap: no git history, so no lastmod');
   }
-  const changed = gitDates(log);
-  const built = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-  const lastmod = (prefix) => changed(prefix) ?? built;
+  const dates = pageDates(gitDates(log));
   const urls = [
-    { loc: `${SITE_URL}/`, lastmod: lastmod('src/') },
-    ...pathDirs.map((d) => ({ loc: `${SITE_URL}/${d}/`, lastmod: lastmod('src/paths/') })),
-    ...vizzes.map((d) => ({ loc: `${SITE_URL}/${d.id}/`, lastmod: lastmod(`src/viz/${d.id}/`) })),
+    { loc: `${SITE_URL}/`, lastmod: dates.home },
+    ...pathDirs.map((d) => ({ loc: `${SITE_URL}/${d}/`, lastmod: dates.path })),
+    ...vizzes.map((d) => ({ loc: `${SITE_URL}/${d.id}/`, lastmod: dates.viz(d.id) })),
   ];
   fs.writeFileSync(path.join(dist, 'sitemap.xml'), sitemapXml(urls));
   fs.writeFileSync(

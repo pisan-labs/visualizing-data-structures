@@ -42,7 +42,7 @@ SLP3 divides each finished hypothesis's score by its length before comparing. In
 Q: Why do raw log-probability scores favour short outputs?
 * Each extra word adds a log-probability of at most 0, so the score can never go up as a hypothesis grows
 - Beam search drops long hypotheses first
-- The model gives </s> a high probability
+- The model gives `</s>` a high probability
 - Logs of small numbers are positive
 = Probabilities are at most 1, so every ln P is at most 0. A hypothesis that stops early has fewer of them to add.
 ```

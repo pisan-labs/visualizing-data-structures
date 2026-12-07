@@ -300,8 +300,12 @@ button {
 }
 
 /* The static copy of the page in its HTML (scripts/prerender.mjs), for readers without
-   JavaScript and for crawlers. The app removes it when it starts; until then it stays hidden
-   while scripting is on, so the page does not show a text version and then jump to the app. */
+   JavaScript and for crawlers. The app removes it when it starts. Until then it is hidden where a
+   script has run: the class "js", which an inline script in index.html's head sets before
+   anything is painted. So the page does not show a text version and then jump to the app. Where
+   no script runs (scripts off, or blocked by an extension's content security policy, which leaves
+   `scripting: enabled` true), the copy shows; if the app's script fails to load or to start
+   while the copy is still there, the inline script takes the class off again. */
 .prerendered {
   max-width: var(--col-path);
   margin: 0 auto;
@@ -318,10 +322,8 @@ button {
   overflow-x: auto;
 }
 
-@media (scripting: enabled) {
-  .prerendered {
-    display: none;
-  }
+.js .prerendered {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

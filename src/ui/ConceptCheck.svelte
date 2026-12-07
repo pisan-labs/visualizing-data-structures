@@ -1,7 +1,6 @@
 <script lang="ts">
   import { track } from '../analytics';
-  import type { Check } from './explain';
-  import { marked } from 'marked';
+  import { inlineMarkdown as inline, type Check } from './explain';
 
   let {
     check,
@@ -20,7 +19,6 @@
 
   let picked = $state<number | null>(null);
   let missed = false;
-  const inline = (s: string) => marked.parseInline(s, { async: false }) as string;
   const correct = $derived(picked !== null && check.options[picked]!.correct);
 </script>
 

@@ -22,9 +22,19 @@ export interface Lesson {
   segments: Segment[];
 }
 
+const escapeText = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 // Each "##" section is a lesson with its own deep link (/<viz>/#lesson=<slug>).
 const md = new Marked({
   renderer: {
+    // Raw HTML in a concept page shows as text, never as markup. A token such as </s> (end of
+    // sentence) written outside code marks would otherwise vanish from the sentence, and an
+    // unclosed tag would swallow what follows it: in the static copy, the app's script and the
+    // HintWise footer (src/prerender/pages.ts). src/viz/conformance.test.ts asks for code marks.
+    html({ text }) {
+      return escapeText(text);
+    },
     heading({ tokens, depth, text }) {
       const inner = this.parser.parseInline(tokens);
       return `<h${depth} id="lesson-${slug(text)}">${inner}</h${depth}>\n`;
@@ -41,6 +51,9 @@ const md = new Marked({
     },
   },
 });
+
+/** Inline Markdown (a concept check's question, options and explanation), with raw HTML as text. */
+export const inlineMarkdown = (s: string): string => md.parseInline(s, { async: false }) as string;
 
 /** A concept check's fenced block: `Q:` the question, `-` wrong, `*` right, `=` why. */
 export function parseCheck(body: string): Check {

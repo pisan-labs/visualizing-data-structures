@@ -1,22 +1,41 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { CATALOG_INTRO, TEXT_LICENSE } from '../site';
 import { families } from '../viz/catalog';
 import { vizzes } from '../viz/all';
 import { splitLessons } from '../ui/lessons';
 import {
+  DATED_SOURCES,
   getMeta,
   gitDates,
   homeStatic,
+  pageDates,
   pathStatic,
   replaceOne,
   setMeta,
+  SHARED_SOURCES,
   sitemapXml,
   staticExplain,
   vizStatic,
   withoutAppLinks,
 } from './pages';
 
-const indexHtml = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+const read = (f: string) => readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
+const indexHtml = read('index.html');
+
+const VOID = new Set(['br', 'hr', 'img', 'wbr', 'col', 'input', 'meta', 'link']);
+/** The first tag that does not close in order, or that closes nothing; '' when all balance. */
+function unbalanced(html: string): string {
+  const open: string[] = [];
+  for (const [tag, close, name] of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)\b[^>]*>/g)) {
+    const n = name!.toLowerCase();
+    if (VOID.has(n)) continue;
+    if (!close) open.push(n);
+    else if (open.pop() !== n) return tag;
+  }
+  return open.length ? `<${open.at(-1)}> left open` : '';
+}
 
 describe('setting a meta tag', () => {
   it('finds the description in index.html, written over three lines', () => {
@@ -128,11 +147,40 @@ describe('the static concept page', () => {
     expect(html).not.toContain('Show me');
   });
 
+  it('shows raw HTML in a concept page as text, in the prose and in a check', () => {
+    const md = [
+      'Its vocabulary has </s>, yes and no.',
+      '',
+      '<div class="x">',
+      '',
+      '```check',
+      'Q: Which token ends <b>a</b> sentence?',
+      '* </s>',
+      '- yes',
+      '```',
+    ].join('\n');
+    const html = staticExplain(md);
+    expect(html).toContain('Its vocabulary has &lt;/s&gt;, yes and no.');
+    expect(html).toContain('&lt;div class="x"&gt;');
+    expect(html).toContain('Which token ends &lt;b&gt;a&lt;/b&gt; sentence?');
+    expect(html).toContain('<li>&lt;/s&gt;</li>');
+    expect(unbalanced(html)).toBe('');
+    // The check for balance itself finds a tag left open or closed out of turn.
+    expect(unbalanced('<div><p>a</div>')).toBe('</div>');
+    expect(unbalanced('<div><p>a</p>')).toBe('<div> left open');
+  });
+
   it('carries every lesson of every page, and no link into the app', () => {
     for (const def of vizzes) {
       const html = vizStatic(def);
       expect(html.startsWith('<div class="prerendered" data-prerendered>')).toBe(true);
       expect(html).toContain('needs JavaScript');
+      // The app's way back to the home page, so a reader or crawler can always go on.
+      expect(html, def.id).toContain('<p><a href="/">All visualizations</a></p>');
+      expect(html, def.id).toContain(`<p>${TEXT_LICENSE}</p>`);
+      // Every tag closes in order: a tag left open would hold the app's script and the HintWise
+      // footer inside #app, which the app empties when it starts.
+      expect(unbalanced(html), def.id).toBe('');
       for (const l of splitLessons(def.explain.replace(/^# .*\n+/, '')))
         if (l.slug) expect(html, def.id).toContain(`id="lesson-${l.slug}"`);
       expect(html, def.id).not.toMatch(/href="#/);
@@ -147,6 +195,9 @@ describe('the static lists', () => {
   it('links every visualization from the home page, once each', () => {
     const html = homeStatic({ tagline: 'T', paths: [], families, live });
     for (const id of live) expect(html.split(`href="/${id}/"`).length - 1, id).toBe(1);
+    // The catalog's own introduction (src/ui/Catalog.svelte shows the same string).
+    expect(html).toContain(`<p>${CATALOG_INTRO}</p>`);
+    expect(unbalanced(html)).toBe('');
   });
 
   it('fails the build when the catalog does not list a page', () => {
@@ -169,6 +220,8 @@ describe('the static lists', () => {
     );
     expect(html).toContain('<h1>A &lt;path&gt;</h1>');
     expect(html).toContain('<li><a href="/bst/">BST</a>: Trees &amp; keys</li>');
+    expect(html).toContain('<p><a href="/">All visualizations</a></p>');
+    expect(unbalanced(html)).toBe('');
   });
 });
 
@@ -188,14 +241,92 @@ describe('the sitemap', () => {
     expect(gitDates('')('src/')).toBeUndefined();
   });
 
-  it('writes a lastmod for every address', () => {
+  it('does not date a page by a change to its tests', () => {
+    const at = gitDates(
+      '\u00002026-12-05T00:00:00Z\n\nsrc/viz/bst/bst.test.ts\nsrc/prerender/pages.test.ts\n' +
+        '\u00002026-11-02T00:00:00Z\n\nsrc/viz/bst/model.ts\n',
+    );
+    expect(at('src/viz/bst/')).toBe('2026-11-02T00:00:00Z');
+    expect(at('src/prerender/')).toBeUndefined();
+  });
+
+  // This change rewrote every page's HTML (index.html, src/prerender/) and touched no page's own
+  // folder: every address must move to its date, not keep the older one of its own sources.
+  const shared =
+    '\u00002026-12-07T08:26:49Z\n\nindex.html\nsrc/prerender/pages.ts\nsrc/ui/explain.ts\n' +
+    '\u00002026-11-17T16:37:54Z\n\nsrc/viz/catalog.ts\nsrc/paths/data/tour.ts\n' +
+    '\u00002026-11-14T01:49:20Z\n\nsrc/viz/bst/explain.md\nsrc/viz/heap/index.ts\n';
+
+  it('dates every page by the newest change to a file that shapes every page', () => {
+    const d = pageDates(gitDates(shared));
+    expect(d.home).toBe('2026-12-07T08:26:49Z');
+    expect(d.path).toBe('2026-12-07T08:26:49Z');
+    expect(d.viz('bst')).toBe('2026-12-07T08:26:49Z');
+    expect(d.viz('heap')).toBe('2026-12-07T08:26:49Z');
+  });
+
+  it('dates a page by its own sources when they are newer than the shared files', () => {
+    const d = pageDates(
+      gitDates(
+        '\u00002026-12-09T00:00:00Z\n\nsrc/viz/bst/explain.md\n' +
+          '\u00002026-12-08T00:00:00Z\n\nsrc/viz/catalog.ts\n' +
+          shared,
+      ),
+    );
+    expect(d.viz('bst')).toBe('2026-12-09T00:00:00Z');
+    expect(d.viz('heap')).toBe('2026-12-07T08:26:49Z');
+    // A path's steps take their titles from the catalog.
+    expect(d.path).toBe('2026-12-08T00:00:00Z');
+    // The home page lists every page, so it is as new as the newest.
+    expect(d.home).toBe('2026-12-09T00:00:00Z');
+    // No history: no date at all, never the build's time.
+    const none = pageDates(gitDates(''));
+    expect([none.home, none.path, none.viz('bst')]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('asks git about every shared file, and each one exists', () => {
+    for (const f of SHARED_SOURCES) {
+      expect(DATED_SOURCES).toContain(f);
+      expect(existsSync(new URL(`../../${f}`, import.meta.url)), f).toBe(true);
+    }
+    expect(DATED_SOURCES).toEqual(expect.arrayContaining(['src/viz', 'src/paths']));
+  });
+
+  it('writes a lastmod for every address that has one', () => {
     const xml = sitemapXml([
       { loc: 'https://x.org/', lastmod: '2026-12-01T10:00:00+00:00' },
       { loc: 'https://x.org/a&b/', lastmod: '2026-12-02T00:00:00Z' },
+      { loc: 'https://x.org/c/' },
     ]);
     expect(xml).toContain(
       '<url><loc>https://x.org/</loc><lastmod>2026-12-01T10:00:00+00:00</lastmod></url>',
     );
     expect(xml).toContain('<loc>https://x.org/a&amp;b/</loc>');
+    expect(xml).toContain('<url><loc>https://x.org/c/</loc></url>');
+  });
+});
+
+describe('the script that hides the static copy', () => {
+  const inline = /<script>([\s\S]*?)<\/script>/.exec(indexHtml);
+
+  it('runs in the head, before the app and its stylesheet', () => {
+    expect(inline).not.toBeNull();
+    expect(inline![1]).toContain("classList.add('js')");
+    const head = indexHtml.slice(0, indexHtml.indexOf('</head>'));
+    expect(head).toContain(inline![0]);
+    expect(indexHtml.indexOf(inline![0])).toBeLessThan(indexHtml.indexOf('type="module"'));
+  });
+
+  it("is allowed by the site's content security policy, if it ever has one", () => {
+    const hash = `'sha256-${createHash('sha256').update(inline![1]!).digest('base64')}'`;
+    const policies = [
+      read('netlify.toml'),
+      existsSync(new URL('../../public/_headers', import.meta.url)) ? read('public/_headers') : '',
+    ]
+      .join('\n')
+      .split('\n')
+      .filter((l) => /content-security-policy/i.test(l));
+    for (const p of policies) if (/script-src|default-src/i.test(p)) expect(p).toContain(hash);
+    expect(indexHtml).not.toMatch(/http-equiv="content-security-policy"/i);
   });
 });

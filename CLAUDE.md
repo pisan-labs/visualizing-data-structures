@@ -137,7 +137,8 @@ everything on every push that changes more than the root `*.md` notes or `docs/`
 
 - Site name and links live in `src/site.ts` (plus `<title>` in `index.html`).
 - Every visualization has its own page, `/<viz-id>/`, written by `scripts/prerender.mjs` after
-  `vite build` (title, description, preview tags, canonical URL). The hash holds only state:
+  `vite build` (title, description, preview tags, canonical URL, and a static copy of the concept
+  page inside `#app`, which `src/main.ts` empties before mounting; `src/prerender/pages.ts`). The hash holds only state:
   `#ex=<code>&embed=1&lesson=<section>`. Old `/#/<viz-id>?...` links redirect.
 - Catalog thumbnails: `preview` in the `VizDef` names a curated example (and a step level, and
   shape ids to hide); `src/render/preview.ts` strips it to bare shapes and `scripts/prerender.mjs`

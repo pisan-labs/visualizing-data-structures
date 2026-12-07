@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Marked, Renderer } from 'marked';
   import { onMount, tick } from 'svelte';
   import { validateExample } from '../engine/example';
   import {
@@ -12,72 +11,19 @@
     withOutline,
     type Progress,
   } from '../progress/progress';
-  import ConceptCheck, { type Check } from './ConceptCheck.svelte';
-  import { lessonSlug as slug, onReach, splitLessons } from './lessons';
+  import ConceptCheck from './ConceptCheck.svelte';
+  import { explainLessons } from './explain';
+  import { lessonSlug as slug, onReach } from './lessons';
   import { now, progress } from './progress.svelte';
   import type { Session } from './session.svelte';
   import { notify } from './state.svelte';
 
   let { session, lesson = null }: { session: Session; lesson?: string | null } = $props();
 
-  // Each "##" section is a lesson with its own deep link (/<viz>/#lesson=<slug>).
-  const md = new Marked({
-    renderer: {
-      heading({ tokens, depth, text }) {
-        const inner = this.parser.parseInline(tokens);
-        return `<h${depth} id="lesson-${slug(text)}">${inner}</h${depth}>\n`;
-      },
-      // A table can be wider than a phone: its longest words and code, one per column, do not
-      // break. It scrolls inside its own box, so the page never scrolls sideways. A box that
-      // scrolls must be reachable by keyboard (WCAG 2.1.1): a region named by its columns.
-      table(token) {
-        const name = token.header
-          .map((cell) => this.parser.parseInline(cell.tokens).replace(/<[^>]+>/g, ''))
-          .join(', ');
-        const table = Renderer.prototype.table.call(this, token);
-        return `<div class="table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">\n${table}</div>\n`;
-      },
-    },
-  });
-
-  type Segment = { kind: 'html'; html: string } | { kind: 'check'; check: Check };
-
-  function parseCheck(body: string): Check {
-    const check: Check = { question: '', options: [], explain: '' };
-    for (const raw of body.split('\n')) {
-      const line = raw.trim();
-      if (line.startsWith('Q:')) check.question = line.slice(2).trim();
-      else if (line.startsWith('- ')) check.options.push({ text: line.slice(2), correct: false });
-      else if (line.startsWith('* ')) check.options.push({ text: line.slice(2), correct: true });
-      else if (line.startsWith('=')) check.explain = line.slice(1).trim();
-    }
-    return check;
-  }
-
-  function segmentsOf(source: string): Segment[] {
-    const out: Segment[] = [];
-    const re = /```check\n([\s\S]*?)```/g;
-    let last = 0;
-    for (const m of source.matchAll(re)) {
-      out.push({
-        kind: 'html',
-        html: md.parse(source.slice(last, m.index), { async: false }) as string,
-      });
-      out.push({ kind: 'check', check: parseCheck(m[1]!) });
-      last = m.index! + m[0].length;
-    }
-    out.push({ kind: 'html', html: md.parse(source.slice(last), { async: false }) as string });
-    return out;
-  }
-
-  // The page already shows the title, so drop the Markdown's first heading. Each "##" section
-  // is a lesson the reader can mark read.
-  const lessons = $derived(
-    splitLessons(session.def.explain.replace(/^# .*\n+/, '')).map((l) => ({
-      ...l,
-      segments: segmentsOf(l.body),
-    })),
-  );
+  // The page already shows the title, so the Markdown's first heading is dropped. Each "##"
+  // section is a lesson the reader can mark read (src/ui/explain.ts, shared with the static copy
+  // that scripts/prerender.mjs writes into the page's HTML).
+  const lessons = $derived(explainLessons(session.def.explain));
 
   // Progress: the lessons read and the checks answered right (src/progress/progress.ts).
   const viz = $derived(session.def.id);

@@ -1,13 +1,6 @@
-<script module lang="ts">
-  export interface Check {
-    question: string;
-    options: { text: string; correct: boolean }[];
-    explain: string;
-  }
-</script>
-
 <script lang="ts">
   import { track } from '../analytics';
+  import type { Check } from './explain';
   import { marked } from 'marked';
 
   let {

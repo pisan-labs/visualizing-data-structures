@@ -299,6 +299,33 @@ button {
   border: 0;
 }
 
+/* The static copy of the page in its HTML (scripts/prerender.mjs), for readers without
+   JavaScript and for crawlers. The app removes it when it starts. Until then it is hidden where a
+   script has run: the class "js", which an inline script in index.html's head sets before
+   anything is painted. So the page does not show a text version and then jump to the app. Where
+   no script runs (scripts off, or blocked by an extension's content security policy, which leaves
+   `scripting: enabled` true), the copy shows; if the app's script fails to load or to start
+   while the copy is still there, the inline script takes the class off again. */
+.prerendered {
+  max-width: var(--col-path);
+  margin: 0 auto;
+  padding: 16px;
+  line-height: 1.6;
+}
+
+.prerendered pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prerendered .table-wrap {
+  overflow-x: auto;
+}
+
+.js .prerendered {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

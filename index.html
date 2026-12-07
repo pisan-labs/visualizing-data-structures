@@ -3,6 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Scripts run: src/app.css hides the static copy. Taken back if the app's script fails. -->
+    <script>
+      (function (root) {
+        root.classList.add('js');
+        addEventListener(
+          'error',
+          function (e) {
+            var src = e.filename || (e.target && e.target.src) || '';
+            if (src.indexOf('/assets/') >= 0 && document.querySelector('[data-prerendered]'))
+              root.classList.remove('js');
+          },
+          true,
+        );
+      })(document.documentElement);
+    </script>
     <meta
       name="description"
       content="Interactive data structure and algorithm visualizations with step-by-step explanations."

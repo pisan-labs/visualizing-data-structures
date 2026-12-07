@@ -1,14 +1,6 @@
-<script module lang="ts">
-  export interface Check {
-    question: string;
-    options: { text: string; correct: boolean }[];
-    explain: string;
-  }
-</script>
-
 <script lang="ts">
   import { track } from '../analytics';
-  import { marked } from 'marked';
+  import { inlineMarkdown as inline, type Check } from './explain';
 
   let {
     check,
@@ -27,7 +19,6 @@
 
   let picked = $state<number | null>(null);
   let missed = false;
-  const inline = (s: string) => marked.parseInline(s, { async: false }) as string;
   const correct = $derived(picked !== null && check.options[picked]!.correct);
 </script>
 

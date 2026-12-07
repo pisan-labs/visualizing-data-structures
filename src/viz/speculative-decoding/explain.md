@@ -43,11 +43,11 @@ Take one position, with small model q and large model p. A word w comes out in o
 
 That is why u has to be compared with p/q, and why the resample must come from max(0, p − q) and not from p. Draw from p instead and the words the small model already proposed get counted twice.
 
-[A rejection and a resample](#example:rejection) shows the leftover doing its job. The small model drafts rug after "the" (q = 0.03), which the trigram never saw there. The leftover is dog 0.36, cat 0.23, bird 0.20 and fox 0.20: the four words the large model likes more than the small one does. [Your own u values](#example:given-u) lets you set the u's: after "the cat" the small model drafts the end of the text, </s>, with q = 0.30, the large model gives it p = 0.22, and u = 0.8 rejects it (p/q = 0.74). Type other u values and press Verify with u (under More operations).
+[A rejection and a resample](#example:rejection) shows the leftover doing its job. The small model drafts rug after "the" (q = 0.03), which the trigram never saw there. The leftover is dog 0.36, cat 0.23, bird 0.20 and fox 0.20: the four words the large model likes more than the small one does. [Your own u values](#example:given-u) lets you set the u's: after "the cat" the small model drafts the end of the text, `</s>`, with q = 0.30, the large model gives it p = 0.22, and u = 0.8 rejects it (p/q = 0.74). Type other u values and press Verify with u (under More operations).
 
 ## Counting the passes saved
 
-[Generate from the](#example:generate) writes "the dog saw the cat sat on the mat </s>": 9 words in 4 large passes, so 5 saved. The rounds added 2, 2, 4 and 1 words; the third accepted all three drafts and got a fourth word free, because the pass already had p after the last draft. The small model ran 10 times and 6 of its drafts were accepted.
+[Generate from the](#example:generate) writes "the dog saw the cat sat on the mat `</s>`": 9 words in 4 large passes, so 5 saved. The rounds added 2, 2, 4 and 1 words; the third accepted all three drafts and got a fourth word free, because the pass already had p after the last draft. The small model ran 10 times and 6 of its drafts were accepted.
 
 ```check
 Q: With k = 4, the large model accepts the first 2 drafts and rejects the third. How many words does the round add?
@@ -62,7 +62,7 @@ Leviathan et al. work out the average. If each draft is accepted with chance α,
 
 ## Greedy acceptance
 
-With greedy decoding the rule is simpler: the small model proposes its top word, a draft is accepted when it is also the large model's top word, and the large model's top word replaces the first one that is not. The text is then exactly the large model's greedy text. In [Every draft accepted](#example:all-accepted), from "the fox" the two models agree on is running </s>: 3 words in 1 pass. In [Greedy: the draft guesses wrong](#example:greedy), from "a", the bigram keeps guessing words that follow a word in general, while the trigram knows the sentence: a bird saw a cat </s> takes 4 passes for 5 words. [Nothing saved](#example:bad-draft) is the worst case: from "a bird" the first three rounds keep none of their drafts and the last keeps only the end of the text, so 4 words take 4 large passes, and 9 of the 10 small passes were wasted.
+With greedy decoding the rule is simpler: the small model proposes its top word, a draft is accepted when it is also the large model's top word, and the large model's top word replaces the first one that is not. The text is then exactly the large model's greedy text. In [Every draft accepted](#example:all-accepted), from "the fox" the two models agree on is running `</s>`: 3 words in 1 pass. In [Greedy: the draft guesses wrong](#example:greedy), from "a", the bigram keeps guessing words that follow a word in general, while the trigram knows the sentence: a bird saw a cat `</s>` takes 4 passes for 5 words. [Nothing saved](#example:bad-draft) is the worst case: from "a bird" the first three rounds keep none of their drafts and the last keeps only the end of the text, so 4 words take 4 large passes, and 9 of the 10 small passes were wasted.
 
 ## When to use it
 
@@ -88,6 +88,6 @@ Leviathan et al. (2023) report a 2 to 3 times speedup for T5-XXL with identical 
 
 - [Generate from the](#example:generate): set k to 5 and generate again. Do you save more passes?
 - [One round, step by step](#example:one-round): switch to greedy acceptance. Which drafts survive now?
-- [Your own u values](#example:given-u): which u values accept the draft </s>?
+- [Your own u values](#example:given-u): which u values accept the draft `</s>`?
 - [Nothing saved](#example:bad-draft): switch to sampling and generate a few times. Is it ever worse than 4 passes for 4 words?
 - Start from "the dog chased" with greedy acceptance. Why does the first round keep every draft?

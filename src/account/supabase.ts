@@ -22,7 +22,7 @@ import {
 import { SESSION_KEY, type AccountConfig } from './config';
 import { toAccountError } from './errors';
 import { supabaseLessonLists } from './lists-supabase';
-import { browserId, requestSignInLink } from './link-service';
+import { browserId, checkSignInCode, requestSignInLink } from './link-service';
 
 /** A request that gets no answer in this long counts as unreachable. */
 const TIMEOUT_MS = 15_000;
@@ -176,8 +176,18 @@ export function createSupabaseBackend(
             redirectTo: returnTo,
             app: 'stepwise',
             browserId: browserId(),
+            withCode: true,
             ...(turnstileToken ? { turnstileToken } : {}),
           },
+          baseFetch,
+        ),
+      ),
+
+    checkSignInCode: (email, code) =>
+      guard(() =>
+        checkSignInCode(
+          config,
+          { action: 'verify', email: email.trim(), code, browserId: browserId() },
           baseFetch,
         ),
       ),
@@ -201,8 +211,9 @@ export function createSupabaseBackend(
             ret.description ? `Sign-in did not work: ${ret.description}` : undefined,
           );
         }
-        // An emailed link (the sign-in-link service) carries a token to verify, in any browser;
-        // Google's return carries a code for this browser's PKCE verifier.
+        // An emailed link (the sign-in-link service), or a right sign-in code, carries a token
+        // to verify, in any browser; Google's return carries a code for this browser's PKCE
+        // verifier.
         const { data, error } =
           ret.kind === 'token'
             ? await client.auth.verifyOtp({ token_hash: ret.tokenHash, type: 'email' })

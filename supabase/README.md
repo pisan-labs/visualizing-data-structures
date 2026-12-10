@@ -1,8 +1,8 @@
 # Accounts on Supabase
 
-StepWise can let readers sign in (Google, or a link by email) and keep their examples, settings
+StepWise can let readers sign in (Google, or a code by email) and keep their examples, settings
 and progress in an account. It uses the shared HintWise Supabase project at
-`https://auth.hintwise.org`. Sign-in (Google, the platform's sign-in-link service for magic links,
+`https://auth.hintwise.org`. Sign-in (Google, the platform's sign-in-link service for email codes and links,
 the redirect allow-list `https://*.hintwise.org/**`) is already set up there for all HintWise
 apps, and StepWise changes none of it. StepWise keeps its data in its own schema,
 `app_stepwise`, and touches nothing else.
@@ -53,25 +53,30 @@ Supabase, so the code is safe to merge and deploy before then.
    off. It reads `dist/releases.json` (below) to know what is new, and the rows that ask for
    email. No email goes out until that function exists; StepWise has no code for it.
 
-## Magic links: the platform's sign-in-link service
+## Email sign-in: the platform's sign-in-link service
 
-Google sign-in goes through Supabase Auth as before (PKCE, `?code=` on the way back). Magic
-links go through the HintWise platform's sign-in-link service instead of
+Google sign-in goes through Supabase Auth as before (PKCE, `?code=` on the way back). Email
+sign-in (a 6-digit code above a link, since 10 December 2026) goes through the HintWise
+platform's sign-in-link service instead of
 `supabase.auth.signInWithOtp` (`src/account/link-service.ts`). Since 11 November 2026 the
 platform's email hook is on, so the service is the only way to get a magic link: a
 `signInWithOtp` call straight to Supabase is refused.
 
 - **Request:** `POST https://auth.hintwise.org/functions/v1/sign-in-link` with the headers
   `apikey: <anon key>` and `content-type: application/json`, and the body
-  `{ "email", "redirectTo", "app": "stepwise", "browserId", "turnstileToken"? }`.
+  `{ "email", "redirectTo", "app": "stepwise", "browserId", "withCode": true, "turnstileToken"? }`.
+  `withCode: true` asks for the code above the link (claude-built-apps
+  `platform/src/signin/README.md`, D-SC-6); without it the email is the link alone.
   `redirectTo` is the page's origin and path only: the service drops a query and a hash, so the
   page's hash is put aside in sessionStorage (`stepwise:auth-return`) and put back on return.
 - **browserId** is a random id (`crypto.randomUUID()`) made once and kept in localStorage under
   `hintwise.browserId` (a platform convention shared by every HintWise app, so not under our
   `stepwise:` prefix). It lets the service tell repeated requests from one browser apart. It
   says nothing about the reader and is not sent anywhere else.
-- **Answers:** 200 `{status: 'sent'}`: "Check your email". 429 `{status: 'wait', retryAt}`: "You
-  can ask for another link at <local time>", with the button off until then (the waits per
+- **Answers:** 200 `{status: 'sent', withCode: true}`: the dialog shows the code box ("Check your
+  email. We sent a 6-digit code to …"). 200 `{status: 'sent', withCode: false}` (the service
+  could not keep a code): "We sent a sign-in link to …", and no code box. 429 `{status: 'wait',
+  retryAt}`: "You can ask for another code at <local time>", with the buttons off until then (the waits per
   address grow: 1, 3, 5, 8, 13, 21 minutes). 403 `{status: 'challenge', siteKey, failed?}`: a
   Cloudflare Turnstile check (below), then the same request again with `turnstileToken`;
   `failed` shows "That check did not work; try again". Any other error `{status: 'error',
@@ -82,11 +87,24 @@ platform's email hook is on, so the service is the only way to get a magic link:
   rendered in the sign-in dialog with the action `sign-in` (`src/account/turnstile.ts`). Its
   token works once, so the widget is reset after each request. While the check shows, the
   dialog's privacy text adds "This check is run by Cloudflare."
-- **The email's link** opens `redirectTo?token_hash=…&type=email&email_hint=a***@domain`. The
-  page loads supabase-js, calls `verifyOtp({ token_hash, type: 'email' })`, takes the three
-  parameters out of the address and puts the saved hash back. It works in any browser. If
-  someone else is already signed in here (their address does not fit `email_hint`), the page
-  asks before switching accounts.
+- **The code** (`src/account/sign-in-code.ts`, `signInWithCode` in `account.svelte.ts`): the
+  reader types it in the dialog's "Sign-in code" box (spaces, hyphens and full-width digits are
+  fine). The page sends `{ "action": "verify", "email", "code", "browserId" }` to the same
+  function, with the browser id the code was asked with: a code works only in that browser, for
+  10 minutes, once, and 5 wrong codes void it. Answers: 200 `{status: 'verified', tokenHash}`,
+  which the page verifies as it would the link (`verifyOtp({ token_hash, type: 'email' })`);
+  400 `wrong` (with `left` tries), `void`, `expired` or `none`, each with its own words. No
+  answer says "Could not reach the account server. Check your connection and try again.", never
+  that the code expired. If the check answered but the sign-in got no answer, the page keeps the
+  token and the next try uses it (the code itself is spent by then). "Send a new code" asks
+  again; "Type a code I asked for in this browser", the way back the email names, shows for 10
+  minutes after asking (localStorage `hintwise.signInCodeAt`, a time only).
+- **The email's link** still works, in any browser: it opens
+  `redirectTo?token_hash=…&type=email&email_hint=a***@domain`. The page takes the three
+  parameters out of the address and puts the saved hash back, then asks before using the link
+  (supabase-js `verifyOtp({ token_hash, type: 'email' })`): "Finish signing in" when nobody is
+  signed in here, "Use this sign-in link?" when someone is. `email_hint` is in the address,
+  where anyone can write one, so the page shows nothing from it and decides nothing by it.
 
 ## What is stored, and where
 
@@ -142,8 +160,9 @@ they share it.
   by supabase-js, plus a short-lived PKCE code verifier while a Google sign-in is under way),
   which browser examples were already copied into which account (`stepwise:account-copied`),
   which accounts have a HintWise profile (`stepwise:account-profiles`), the sign-in-link
-  service's browser id (`hintwise.browserId`, made the first time a link is asked for), and for
-  a moment while signing in, the page's address (sessionStorage `stepwise:auth-return`).
+  service's browser id (`hintwise.browserId`, made the first time a link is asked for), for 10
+  minutes after a code is asked for, when it was asked (`hintwise.signInCodeAt`, a time only),
+  and for a moment while signing in, the page's address (sessionStorage `stepwise:auth-return`).
 
 Nothing else is recorded: no analytics, no tracking, no logging of what readers do.
 

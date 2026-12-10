@@ -16,6 +16,13 @@ import {
   type SharedExample,
 } from './backend';
 import { accountConfig, SESSION_KEY } from './config';
+import {
+  CODE_MESSAGES,
+  forgetCodeAsked,
+  markCodeAsked,
+  normalizeSignInCode,
+  type CodeResult,
+} from './sign-in-code';
 
 export const account = $state({
   /** False when accounts are off: no account UI anywhere. */
@@ -24,17 +31,18 @@ export const account = $state({
   /** A stored session is being checked, or a sign-in is being finished. */
   checking: false,
   /**
-   * An emailed sign-in link came back while someone else is signed in here: the account menu
-   * asks before switching. `hint` is the link's address, partly hidden (a***@example.com).
+   * An emailed sign-in link came back while someone is signed in here: the account menu asks
+   * before using it. Whom the link is for is not known: its `email_hint` is in the address, where
+   * anyone can write one, so a link never swaps the account without the reader's yes.
    */
-  switchTo: null as { hint: string; ret: AuthReturn } | null,
+  switchTo: null as { ret: AuthReturn } | null,
   /**
    * An emailed sign-in link came back while nobody is signed in here: the account menu asks the
    * reader to finish. The link is used only on that click, because mail scanners (Microsoft Safe
    * Links among them) open links in a browser that runs scripts, and a single-use link they
    * verified would be spent before the reader clicks it.
    */
-  finishLink: null as { hint: string; ret: AuthReturn } | null,
+  finishLink: null as { ret: AuthReturn } | null,
 });
 
 const userChanges = listeners<[AccountUser | null]>();
@@ -45,9 +53,20 @@ const userChanges = listeners<[AccountUser | null]>();
  */
 export const onAccountUser = userChanges.add;
 
+/**
+ * A right code whose sign-in did not go through for want of a connection: its token (the email's
+ * link) still works, and the service has already spent the code, so the next try uses the token.
+ */
+let held: { email: string; ret: AuthReturn } | null = null;
+
 function setUser(user: AccountUser | null): void {
   const before = account.user?.id ?? null;
   account.user = user;
+  // Signed in: no code is waiting any more, so the dialog stops offering the way back to one.
+  if (user) {
+    forgetCodeAsked();
+    held = null;
+  }
   if ((user?.id ?? null) !== before) userChanges.emit(user);
 }
 
@@ -93,6 +112,8 @@ export function useBackendForTests(b: AccountBackend | null): void {
   backend = null;
   account.enabled = b !== null || accountConfig() !== null;
   account.switchTo = null;
+  account.finishLink = null;
+  held = null;
   setUser(null);
 }
 
@@ -147,34 +168,21 @@ async function refresh(): Promise<void> {
   }
 }
 
-/**
- * Whether an address fits a link's hint (a***@example.com: the first letters, then the domain).
- * Without a hint nobody fits, so the reader is asked.
- */
-export function fitsHint(email: string | null, hint: string): boolean {
-  const m = /^([^*@]*)\*+@(.+)$/.exec(hint.trim().toLowerCase());
-  if (!m || !email) return false;
-  const [local = '', domain = ''] = email.toLowerCase().split('@');
-  return domain === m[2] && local.startsWith(m[1]!);
-}
-
 async function finishSignIn(ret: AuthReturn, ask = true): Promise<void> {
   account.checking = true;
   try {
     const b = await connect();
-    // An emailed link while nobody is signed in here: wait for the reader's click (finishLink).
-    if (ask && ret.kind === 'token' && !hasStoredSession()) {
-      account.finishLink = { hint: ret.emailHint, ret };
-      return;
-    }
-    // An emailed link for someone else, while a reader is signed in here: ask first.
-    if (ask && ret.kind === 'token' && hasStoredSession()) {
-      const current = await b.currentUser().catch(() => null);
-      if (current && !fitsHint(current.email, ret.emailHint)) {
+    if (ask && ret.kind === 'token') {
+      const current = hasStoredSession() ? await b.currentUser().catch(() => null) : null;
+      if (current) {
+        // Someone is signed in here, and the link may be for another account: ask first.
         setUser(current);
-        account.switchTo = { hint: ret.emailHint, ret };
-        return;
+        account.switchTo = { ret };
+      } else {
+        // Nobody is: wait for the reader's click (finishLink).
+        account.finishLink = { ret };
       }
+      return;
     }
     const user = await b.completeSignIn(ret);
     setUser(user);
@@ -216,14 +224,66 @@ export function declineFinish(): void {
 const here = () => location.origin + location.pathname;
 
 /**
- * Ask for an emailed sign-in link that comes back to this page (the page's hash is put aside in
- * this tab, since the link's address has none). Throws AccountError.
+ * Ask for the sign-in email: a 6-digit code, and a link that comes back to this page (the page's
+ * hash is put aside in this tab, since the link's address has none). Throws AccountError.
  */
 export async function sendSignInLink(email: string, turnstileToken?: string): Promise<LinkAnswer> {
   const b = await connect();
   const answer = await b.sendSignInLink(email, here(), turnstileToken);
-  if (answer.status === 'sent') stashReturn(location.pathname, location.hash);
+  if (answer.status === 'sent') {
+    stashReturn(location.pathname, location.hash);
+    // A new email replaces the last one's token, so a held one no longer works.
+    held = null;
+    if (answer.withCode) markCodeAsked();
+  }
   return answer;
+}
+
+/**
+ * Sign in with the code emailed to `email`: the service checks it (in this browser only), and a
+ * right one answers the email link's token, which supabase-js verifies as the link would. Never
+ * throws: the result says what happened, in words for the reader (codeMessage).
+ */
+export async function signInWithCode(email: string, typed: string): Promise<CodeResult> {
+  const to = email.trim();
+  let ret = held?.email === to ? held.ret : null;
+  if (!ret) {
+    if (!typed.trim()) return { status: 'invalid', message: CODE_MESSAGES.required };
+    const code = normalizeSignInCode(typed);
+    if (!code) return { status: 'invalid', message: CODE_MESSAGES.invalid };
+    try {
+      const answer = await (await connect()).checkSignInCode(to, code);
+      if (answer.status !== 'verified') return answer;
+      ret = { kind: 'token', tokenHash: answer.tokenHash, type: 'email' };
+    } catch (e) {
+      const err = asAccountError(e);
+      return {
+        status: 'error',
+        message: err.kind === 'unreachable' ? CODE_MESSAGES.unreachable : err.message,
+      };
+    }
+  }
+  try {
+    const user = await (await connect()).completeSignIn(ret);
+    setUser(user);
+    notify(user.email ? `Signed in as ${user.email}.` : 'Signed in.');
+    return { status: 'signed-in' };
+  } catch (e) {
+    const err = asAccountError(e);
+    // No answer, or Auth's limit per network: the token still works, so keep it for the next try.
+    if (err.kind === 'unreachable' || err.kind === 'rate') {
+      held = { email: to, ret };
+      return { status: 'error', message: CODE_MESSAGES[err.kind] };
+    }
+    // Auth refused the token: the email's link was used first, or it expired.
+    held = null;
+    return { status: 'spent' };
+  }
+}
+
+/** The reader left the code box (a new address, or a new code is on its way). */
+export function dropHeldCode(): void {
+  held = null;
 }
 
 /** Leave for Google's sign-in, which comes back to this page. Throws AccountError. */

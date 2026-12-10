@@ -419,6 +419,56 @@ test.describe('signed out', () => {
     ]);
   });
 
+  test('after a lost connection and a closed dialog, the code is asked for and checked again', async ({
+    page,
+  }) => {
+    const mock = await mockSupabase(page, {
+      codes: [
+        { status: 200, body: { status: 'verified', tokenHash: 'from-code' } },
+        { status: 400, body: { status: 'none' } },
+      ],
+    });
+    let verifyDown = true;
+    await page.route(`${HOST}/auth/v1/verify`, (r) =>
+      verifyDown && r.request().method() === 'POST'
+        ? r.abort('internetdisconnected')
+        : r.fallback(),
+    );
+    const checks = () =>
+      callsTo(mock, '/functions/v1/sign-in-link').filter(
+        (c) => (c.body as { action?: string }).action === 'verify',
+      );
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'Could not reach the account server. Check your connection and try again.',
+    );
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeHidden();
+    verifyDown = false;
+
+    // Opened again: the code step is there, with an empty box, and nothing signs in without a
+    // code.
+    await signIn(page).click();
+    await expect(codeBox(page)).toHaveValue('');
+    await expect(codeAlert(page)).toHaveText('');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText('Enter the 6-digit code from the email.');
+    await expect(accountMenu(page)).toHaveCount(0);
+    // The same code is checked again (the service has spent it by now).
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'No code for this address is waiting in this browser. Send a new code, or use the link in the email.',
+    );
+    expect(checks()).toHaveLength(2);
+    expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
+  });
+
   test('an expired or void code, a resend, and a wait before the next one', async ({ page }) => {
     const retryAt = new Date(Date.now() + 5 * 60_000).toISOString();
     const mock = await mockSupabase(page, {

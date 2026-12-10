@@ -482,6 +482,70 @@ describe('the emailed sign-in code', () => {
       expect(fake.codesChecked.at(-1)).toEqual({ email: 'ann@example.com', code: '222222' });
     });
 
+    /** The fake's sign-in gets no answer until `back()` is called. */
+    function offlineSignIn() {
+      const real = fake.completeSignIn.bind(fake);
+      const state = { down: true, tries: 0 };
+      fake.completeSignIn = async (ret) => {
+        state.tries++;
+        if (state.down) throw new AccountError('unreachable');
+        return real(ret);
+      };
+      return { state, back: () => (state.down = false) };
+    }
+
+    it('asks for the code when the box is empty after a lost connection', async () => {
+      const { state, back } = offlineSignIn();
+      expect((await signInWithCode('ann@example.com', '123456')).status).toBe('error');
+      back();
+      expect(await signInWithCode('ann@example.com', '')).toEqual({
+        status: 'invalid',
+        message: CODE_MESSAGES.required,
+      });
+      expect(await signInWithCode('ann@example.com', '  ')).toEqual({
+        status: 'invalid',
+        message: CODE_MESSAGES.required,
+      });
+      expect(account.user).toBeNull();
+      expect(fake.codesChecked).toHaveLength(1);
+      expect(state.tries).toBe(1);
+    });
+
+    it('checks a different code after a lost connection', async () => {
+      const { back } = offlineSignIn();
+      expect((await signInWithCode('ann@example.com', '123456')).status).toBe('error');
+      back();
+      fake.codeAnswers.push({ status: 'wrong', left: 4 });
+      expect(await signInWithCode('ann@example.com', '654321')).toEqual({
+        status: 'wrong',
+        left: 4,
+      });
+      expect(fake.codesChecked.map((c) => c.code)).toEqual(['123456', '654321']);
+      // The first code is checked again too now: its earlier answer no longer stands.
+      fake.codeAnswers.push({ status: 'none' });
+      expect(await signInWithCode('ann@example.com', '123456')).toEqual({ status: 'none' });
+      expect(fake.codesChecked).toHaveLength(3);
+      expect(account.user).toBeNull();
+    });
+
+    it('checks the code again once its 10 minutes are over', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse('2026-12-10T09:00:00Z'));
+      const { back } = offlineSignIn();
+      expect((await signInWithCode('ann@example.com', '123456')).status).toBe('error');
+      // Still within the 10 minutes, and still offline: the same code is not checked twice.
+      vi.setSystemTime(Date.parse('2026-12-10T09:09:00Z'));
+      expect((await signInWithCode('ann@example.com', '123 456')).status).toBe('error');
+      expect(fake.codesChecked).toHaveLength(1);
+      // The 10 minutes count from the check, not from the last try.
+      vi.setSystemTime(Date.parse('2026-12-10T09:10:00Z'));
+      back();
+      fake.codeAnswers.push({ status: 'expired' });
+      expect(await signInWithCode('ann@example.com', '123456')).toEqual({ status: 'expired' });
+      expect(fake.codesChecked).toHaveLength(2);
+      expect(account.user).toBeNull();
+    });
+
     it('says a right code was spent when Auth refuses its token', async () => {
       fake.codeAnswers.push({ status: 'verified', tokenHash: 'used' });
       expect(await signInWithCode('ann@example.com', '123456')).toEqual({ status: 'spent' });

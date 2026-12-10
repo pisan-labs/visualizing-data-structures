@@ -161,6 +161,14 @@
     dialog?.close();
   }
 
+  // Closed (Escape, Close, the backdrop, or signed in): a code typed here goes, and so does a
+  // sign-in kept after a lost connection, so the next person at this computer finds neither.
+  function closed() {
+    dropHeldCode();
+    code = '';
+    codeError = '';
+  }
+
   function emailLink(e: SubmitEvent) {
     e.preventDefault();
     const to = email.trim();
@@ -212,6 +220,7 @@
       emailInput?.focus();
       return;
     }
+    dropHeldCode();
     codeFor = to;
     code = '';
     codeError = '';
@@ -362,6 +371,7 @@
     bind:this={dialog}
     class="signin card"
     aria-labelledby="signin-title"
+    onclose={closed}
     onclick={(e) => {
       // A click on the backdrop (outside the box) closes it.
       if (e.target === dialog) close();

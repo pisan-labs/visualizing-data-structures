@@ -18,6 +18,7 @@ import {
 import { accountConfig, SESSION_KEY } from './config';
 import {
   CODE_MESSAGES,
+  CODE_MINUTES,
   forgetCodeAsked,
   markCodeAsked,
   normalizeSignInCode,
@@ -55,9 +56,12 @@ export const onAccountUser = userChanges.add;
 
 /**
  * A right code whose sign-in did not go through for want of a connection: its token (the email's
- * link) still works, and the service has already spent the code, so the next try uses the token.
+ * link) still works, and the service has already spent the code, so a next try with the same code
+ * uses the token. Only the same code, for the same address, within the code's 10 minutes from the
+ * check; anything else is checked as typed. Dropped when the dialog closes, the address changes,
+ * a new email is sent, or anyone signs in.
  */
-let held: { email: string; ret: AuthReturn } | null = null;
+let held: { email: string; code: string; at: number; ret: AuthReturn } | null = null;
 
 function setUser(user: AccountUser | null): void {
   const before = account.user?.id ?? null;
@@ -246,15 +250,29 @@ export async function sendSignInLink(email: string, turnstileToken?: string): Pr
  */
 export async function signInWithCode(email: string, typed: string): Promise<CodeResult> {
   const to = email.trim();
-  let ret = held?.email === to ? held.ret : null;
-  if (!ret) {
-    if (!typed.trim()) return { status: 'invalid', message: CODE_MESSAGES.required };
-    const code = normalizeSignInCode(typed);
-    if (!code) return { status: 'invalid', message: CODE_MESSAGES.invalid };
+  const code = normalizeSignInCode(typed);
+  const keep =
+    held !== null &&
+    held.email === to &&
+    held.code === code &&
+    Date.now() - held.at < CODE_MINUTES * 60_000
+      ? held
+      : null;
+  if (!keep) held = null;
+  if (!code) {
+    const message = typed.trim() ? CODE_MESSAGES.invalid : CODE_MESSAGES.required;
+    return { status: 'invalid', message };
+  }
+  let ret: AuthReturn;
+  let at: number;
+  if (keep) {
+    ({ ret, at } = keep);
+  } else {
     try {
       const answer = await (await connect()).checkSignInCode(to, code);
       if (answer.status !== 'verified') return answer;
       ret = { kind: 'token', tokenHash: answer.tokenHash, type: 'email' };
+      at = Date.now();
     } catch (e) {
       const err = asAccountError(e);
       return {
@@ -270,9 +288,10 @@ export async function signInWithCode(email: string, typed: string): Promise<Code
     return { status: 'signed-in' };
   } catch (e) {
     const err = asAccountError(e);
-    // No answer, or Auth's limit per network: the token still works, so keep it for the next try.
+    // No answer, or Auth's limit per network: the token still works, so keep it for a next try
+    // with the same code (the 10 minutes still count from the check).
     if (err.kind === 'unreachable' || err.kind === 'rate') {
-      held = { email: to, ret };
+      held = { email: to, code, at, ret };
       return { status: 'error', message: CODE_MESSAGES[err.kind] };
     }
     // Auth refused the token: the email's link was used first, or it expired.
@@ -281,7 +300,7 @@ export async function signInWithCode(email: string, typed: string): Promise<Code
   }
 }
 
-/** The reader left the code box (a new address, or a new code is on its way). */
+/** The reader left the code box (the dialog closed, or another address). */
 export function dropHeldCode(): void {
   held = null;
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CATALOG_INTRO, SITE_NAME, TAGLINE } from '../site';
+  import { CATALOG_INTRO, readyLine, SITE_NAME, TAGLINE } from '../site';
   import type { PreviewPoster } from '../render/preview';
   import { pageSummary } from '../progress/progress';
   import { families, isLive, pathways, type Pathway } from '../viz/catalog';
@@ -68,7 +68,7 @@
   <section class="intro">
     <h1>{TAGLINE}</h1>
     <p>{CATALOG_INTRO}</p>
-    <p class="muted">{live} of {total} visualizations are ready. The rest are on the way.</p>
+    <p class="muted">{readyLine(live, total)}</p>
   </section>
 
   <NewSince />

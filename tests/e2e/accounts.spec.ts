@@ -576,6 +576,18 @@ test.describe('signed out', () => {
         JSON.stringify({ path: '/stack-array/', hash: '#lesson=idea', at: Date.now() }),
       );
     });
+    // Every address the page writes. The page itself rewrites its address 400 ms after it is
+    // ready (VizPage), without `lesson`, so the address bar alone cannot show what the sign-in
+    // return put back: on a slow machine it is gone before the check.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __addresses: string[] };
+      w.__addresses = [];
+      const replace = history.replaceState.bind(history);
+      history.replaceState = (state: unknown, unused: string, url?: string | URL | null) => {
+        if (url != null) w.__addresses.push(String(url));
+        replace(state, unused, url);
+      };
+    });
     await page.goto('/stack-array/?token_hash=abc123&type=email&email_hint=r***%40example.com');
     // Opening the link uses nothing (a mail scanner would spend it); the reader's click does.
     const finish = page.getByRole('dialog', { name: 'Finish signing in' });
@@ -592,7 +604,12 @@ test.describe('signed out', () => {
     const url = new URL(page.url());
     expect(url.pathname).toBe('/stack-array/');
     expect(url.search).toBe('');
-    expect(url.hash).toBe('#lesson=idea');
+    // The first address written is the page put back: no sign-in parameters, the hash restored.
+    const addresses = await page.evaluate(
+      () => (window as unknown as { __addresses: string[] }).__addresses,
+    );
+    expect(addresses[0]).toBe('/stack-array/#lesson=idea');
+    expect(addresses.some((a) => /token_hash|email_hint/.test(a))).toBe(false);
     expect(errors).toEqual([]);
   });
 

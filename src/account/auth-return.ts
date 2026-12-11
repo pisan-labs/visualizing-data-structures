@@ -7,12 +7,13 @@ import type { AuthReturn } from './backend';
  * `?token_hash=...&type=email&email_hint=...`. Neither keeps the hash, which holds the reader's
  * work. So the hash is put aside in sessionStorage before leaving (or once a link is sent), and
  * the app reads the return before it routes: it takes the sign-in parameters out of the address
- * and puts the hash back.
+ * and puts the hash back. `email_hint` is taken out too, but not kept: anyone can write one into
+ * a link, so the page shows nothing from it and decides nothing by it.
  */
 
 /** Parameters added on the way back. Errors may come in the query and the hash. */
 const QUERY_KEYS = ['code', 'error', 'error_code', 'error_description', 'sb_flow_id', 'token_hash'];
-/** And with a token_hash, the link's other two. */
+/** And with a token_hash, the link's other two (email_hint is dropped unread). */
 const TOKEN_KEYS = ['type', 'email_hint'];
 const HASH_ERROR_KEYS = ['error', 'error_code', 'error_description', 'sb'];
 
@@ -41,13 +42,7 @@ export function readAuthReturn(
   }
   const tokenHash = q.get('token_hash');
   if (!ret && tokenHash) {
-    ret = {
-      kind: 'token',
-      tokenHash,
-      type: q.get('type') ?? 'email',
-      // Shown to the reader: keep it short, since anyone can write it into a link.
-      emailHint: (q.get('email_hint') ?? '').slice(0, 120),
-    };
+    ret = { kind: 'token', tokenHash, type: q.get('type') ?? 'email' };
   }
   const code = q.get('code');
   if (!ret && code) {

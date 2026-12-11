@@ -26,6 +26,13 @@ const header = (page: Page) => page.locator('header.site');
 const signIn = (page: Page) => header(page).getByRole('button', { name: 'Sign in' });
 const accountMenu = (page: Page) => header(page).locator('summary', { hasText: 'Account' });
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Sign in' });
+const sendCode = (page: Page) =>
+  dialog(page).getByRole('button', { name: 'Email me a sign-in code' });
+const codeBox = (page: Page) => dialog(page).getByLabel('Sign-in code', { exact: true });
+const codeSubmit = (page: Page) =>
+  dialog(page).getByRole('button', { name: 'Sign in', exact: true });
+const codeAlert = (page: Page) => dialog(page).getByRole('alert');
+const askLink = (page: Page) => page.getByRole('dialog', { name: 'Use this sign-in link?' });
 const stage = (page: Page) => page.locator('.stage > svg');
 const accountList = (page: Page) => page.getByRole('list', { name: 'Saved in your account' });
 
@@ -151,7 +158,7 @@ test.describe('signed out', () => {
     expect(errors).toEqual([]);
   });
 
-  test('asks the sign-in-link service for a link that comes back to this page', async ({
+  test('asks the sign-in-link service for a code and a link that comes back to this page', async ({
     page,
   }) => {
     const mock = await mockSupabase(page);
@@ -164,10 +171,11 @@ test.describe('signed out', () => {
     await expect(page).toHaveURL(/#ex=z/);
     await signIn(page).click();
     await dialog(page).getByLabel('Email').fill(USER.email);
-    await dialog(page).getByRole('button', { name: 'Email me a sign-in link' }).click();
-    await expect(dialog(page).getByRole('status')).toContainText(
-      `Check your email. We sent a sign-in link to ${USER.email}.`,
+    await sendCode(page).click();
+    await expect(dialog(page).getByRole('status')).toHaveText(
+      `Check your email. We sent a 6-digit code to ${USER.email}. It works for 10 minutes, in this browser.`,
     );
+    await expect(codeBox(page)).toBeFocused();
     const [sent] = callsTo(mock, '/functions/v1/sign-in-link');
     expect(sent?.method).toBe('POST');
     const browserId = await page.evaluate(() => localStorage.getItem('hintwise.browserId'));
@@ -178,10 +186,14 @@ test.describe('signed out', () => {
       redirectTo: new URL('/stack-array/', page.url()).href,
       app: 'stepwise',
       browserId,
+      withCode: true,
     });
     expect(callsTo(mock, '/auth/v1/otp')).toEqual([]);
     // No check was asked for, so nothing came from Cloudflare.
     expect(cloudflare).toEqual([]);
+    // A different address takes the reader back to the form, with the address kept.
+    await dialog(page).getByRole('button', { name: 'Use a different email address' }).click();
+    await expect(dialog(page).getByLabel('Email')).toBeFocused();
     await expect(dialog(page).getByLabel('Email')).toHaveValue(USER.email);
     // The hash waits in this tab for the link to come back.
     expect(await page.evaluate(() => sessionStorage.getItem('stepwise:auth-return'))).toContain(
@@ -195,14 +207,14 @@ test.describe('signed out', () => {
     await page.goto('/stack-array/');
     await signIn(page).click();
     await dialog(page).getByLabel('Email').fill(USER.email);
-    const send = dialog(page).getByRole('button', { name: 'Email me a sign-in link' });
+    const send = sendCode(page);
     await send.click();
     const time = await page.evaluate(
       (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
       retryAt,
     );
     await expect(dialog(page).getByRole('status')).toHaveText(
-      `You can ask for another link at ${time}.`,
+      `You can ask for another code at ${time}.`,
     );
     await expect(send).toBeDisabled();
     await expect(dialog(page).getByLabel('Email')).toHaveValue(USER.email);
@@ -218,7 +230,7 @@ test.describe('signed out', () => {
     await page.goto('/stack-array/');
     await signIn(page).click();
     await dialog(page).getByLabel('Email').fill(USER.email);
-    const send = dialog(page).getByRole('button', { name: 'Email me a sign-in link' });
+    const send = sendCode(page);
     await send.click();
     await expect(dialog(page).getByRole('status')).toHaveText(
       'Email sign-in is paused; try Google',
@@ -244,7 +256,7 @@ test.describe('signed out', () => {
     await signIn(page).click();
     await dialog(page).getByLabel('Email').fill(USER.email);
     expect(loads).toEqual([]);
-    await dialog(page).getByRole('button', { name: 'Email me a sign-in link' }).click();
+    await sendCode(page).click();
 
     // The check appears, with Cloudflare named in the privacy text while it shows.
     const check = dialog(page).getByRole('button', { name: 'Pass the test check' });
@@ -277,6 +289,7 @@ test.describe('signed out', () => {
     // The second passes: the same request again, with the new token.
     await check.click();
     await expect(dialog(page).getByRole('status')).toContainText('Check your email.');
+    await expect(codeBox(page)).toBeVisible();
     const sent = callsTo(mock, '/functions/v1/sign-in-link');
     expect(sent.map((c) => (c.body as { turnstileToken?: string }).turnstileToken)).toEqual([
       undefined,
@@ -289,6 +302,315 @@ test.describe('signed out', () => {
     // Loaded once, and nothing else from Cloudflare.
     expect(loads).toHaveLength(1);
     expect(errors).toEqual([]);
+  });
+
+  test('signs in with the emailed code: labelled, a wrong one counted, a pasted one accepted', async ({
+    page,
+  }) => {
+    const errors = pageErrors(page);
+    const mock = await mockSupabase(page, {
+      codes: [{ status: 400, body: { status: 'wrong', left: 4 } }],
+    });
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await expect(codeBox(page)).toBeFocused();
+    await expect(codeBox(page)).toHaveAttribute('inputmode', 'numeric');
+    await expect(codeBox(page)).toHaveAttribute('autocomplete', 'one-time-code');
+    await expect(codeBox(page)).toHaveAccessibleDescription(
+      new RegExp(`We sent a 6-digit code to ${USER.email}.*6 digits, from the email`),
+    );
+    await settled(page);
+    const results = await new AxeBuilder({ page })
+      .include('dialog.signin')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+      .analyze();
+    expect(axeFindings(results)).toEqual([]);
+    await fits(page);
+
+    // Not 6 digits: said at once, nothing sent.
+    await codeBox(page).fill('12345');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'A sign-in code is 6 digits. Check the email and type the code again.',
+    );
+    expect(callsTo(mock, '/functions/v1/sign-in-link')).toHaveLength(1);
+
+    // A wrong code: announced, the box marked and ready for another try.
+    await codeBox(page).fill('111111');
+    await codeBox(page).press('Enter');
+    await expect(codeAlert(page)).toHaveText(
+      'That code is wrong. Check the email and try again (4 tries left).',
+    );
+    await expect(codeBox(page)).toHaveAttribute('aria-invalid', 'true');
+    await expect(codeBox(page)).toBeFocused();
+    // Typing again clears the error.
+    await codeBox(page).pressSequentially('0');
+    await expect(codeAlert(page)).toHaveText('');
+    await expect(codeBox(page)).not.toHaveAttribute('aria-invalid', 'true');
+
+    // The right one, pasted with a space: signed in, the dialog gone, the focus on the menu.
+    await codeBox(page).fill('042 917');
+    await codeSubmit(page).click();
+    await expect(accountMenu(page)).toBeVisible();
+    await expect(accountMenu(page)).toBeFocused();
+    await expect(page.getByText(`Signed in as ${USER.email}.`)).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    const checks = callsTo(mock, '/functions/v1/sign-in-link').filter(
+      (c) => (c.body as { action?: string }).action === 'verify',
+    );
+    const browserId = await page.evaluate(() => localStorage.getItem('hintwise.browserId'));
+    expect(checks.map((c) => c.body)).toEqual([
+      { action: 'verify', email: USER.email, code: '111111', browserId },
+      { action: 'verify', email: USER.email, code: '042917', browserId },
+    ]);
+    // The right code's answer is the email link's token, verified as the link would be.
+    expect(callsTo(mock, '/auth/v1/verify').map((c) => c.body)).toEqual([
+      expect.objectContaining({ token_hash: 'from-code', type: 'email' }),
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  test('a lost connection says so, not "expired", and the code works once it is back', async ({
+    page,
+  }) => {
+    const mock = await mockSupabase(page);
+    let checkDown = true;
+    let verifyDown = true;
+    let checksSent = 0;
+    await page.route(`${HOST}/functions/v1/sign-in-link`, (r) => {
+      const body = r.request().method() === 'POST' ? r.request().postDataJSON() : null;
+      if (body?.action !== 'verify') return r.fallback();
+      checksSent++;
+      return checkDown ? r.abort('internetdisconnected') : r.fallback();
+    });
+    await page.route(`${HOST}/auth/v1/verify`, (r) =>
+      verifyDown && r.request().method() === 'POST'
+        ? r.abort('internetdisconnected')
+        : r.fallback(),
+    );
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await codeBox(page).fill('042917');
+    const lost = 'Could not reach the account server. Check your connection and try again.';
+
+    // The check gets no answer.
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(lost);
+    await expect(dialog(page)).not.toContainText('expired');
+
+    // The check answers, but the sign-in itself gets no answer: the code is spent by then, so
+    // the page keeps the token it unlocked.
+    checkDown = false;
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(lost);
+    expect(checksSent).toBe(2);
+
+    // Back online: the next try signs in with that token, without checking the code again.
+    verifyDown = false;
+    await codeSubmit(page).click();
+    await expect(page.getByText(`Signed in as ${USER.email}.`)).toBeVisible();
+    expect(checksSent).toBe(2);
+    expect(callsTo(mock, '/auth/v1/verify').map((c) => c.body)).toEqual([
+      expect.objectContaining({ token_hash: 'from-code' }),
+    ]);
+  });
+
+  test('after a lost connection and a closed dialog, the code is asked for and checked again', async ({
+    page,
+  }) => {
+    const mock = await mockSupabase(page, {
+      codes: [
+        { status: 200, body: { status: 'verified', tokenHash: 'from-code' } },
+        { status: 400, body: { status: 'none' } },
+      ],
+    });
+    let verifyDown = true;
+    await page.route(`${HOST}/auth/v1/verify`, (r) =>
+      verifyDown && r.request().method() === 'POST'
+        ? r.abort('internetdisconnected')
+        : r.fallback(),
+    );
+    const checks = () =>
+      callsTo(mock, '/functions/v1/sign-in-link').filter(
+        (c) => (c.body as { action?: string }).action === 'verify',
+      );
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'Could not reach the account server. Check your connection and try again.',
+    );
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeHidden();
+    verifyDown = false;
+
+    // Opened again: the code step is there, with an empty box, and nothing signs in without a
+    // code.
+    await signIn(page).click();
+    await expect(codeBox(page)).toHaveValue('');
+    await expect(codeAlert(page)).toHaveText('');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText('Enter the 6-digit code from the email.');
+    await expect(accountMenu(page)).toHaveCount(0);
+    // The same code is checked again (the service has spent it by now).
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'No code for this address is waiting in this browser. Send a new code, or use the link in the email.',
+    );
+    expect(checks()).toHaveLength(2);
+    expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
+  });
+
+  test('an expired or void code, a resend, and a wait before the next one', async ({ page }) => {
+    const retryAt = new Date(Date.now() + 5 * 60_000).toISOString();
+    const mock = await mockSupabase(page, {
+      links: [
+        { status: 200, body: { status: 'sent', withCode: true } },
+        { status: 200, body: { status: 'sent', withCode: true } },
+        { status: 429, body: { status: 'wait', retryAt } },
+      ],
+      codes: [
+        { status: 400, body: { status: 'expired' } },
+        { status: 400, body: { status: 'wrong', left: 0 } },
+        { status: 400, body: { status: 'none' } },
+      ],
+    });
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await codeBox(page).fill('111111');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText('That code has expired. Send a new code.');
+
+    const resend = dialog(page).getByRole('button', { name: 'Send a new code' });
+    await resend.click();
+    await expect(dialog(page).getByRole('status')).toHaveText(
+      `Check your email. We sent a new code to ${USER.email}. Earlier codes no longer work.`,
+    );
+    await expect(codeBox(page)).toBeFocused();
+    await expect(codeBox(page)).toHaveValue('');
+    await expect(codeAlert(page)).toHaveText('');
+
+    await codeBox(page).fill('222222');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'Too many wrong tries for this code, so it no longer works. Send a new code.',
+    );
+    await codeBox(page).fill('333333');
+    await codeSubmit(page).click();
+    await expect(codeAlert(page)).toHaveText(
+      'No code for this address is waiting in this browser. Send a new code, or use the link in the email.',
+    );
+
+    // The service asks to wait: said, and the button off until then.
+    await resend.click();
+    const time = await page.evaluate(
+      (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+      retryAt,
+    );
+    await expect(dialog(page).getByRole('status')).toContainText(
+      `You can ask for another code at ${time}.`,
+    );
+    await expect(resend).toBeDisabled();
+    expect(
+      callsTo(mock, '/functions/v1/sign-in-link').filter(
+        (c) => (c.body as { action?: string }).action !== 'verify',
+      ),
+    ).toHaveLength(3);
+    await fits(page);
+  });
+
+  test('says to use the link when the service could not keep a code', async ({ page }) => {
+    await mockSupabase(page, {
+      links: [{ status: 200, body: { status: 'sent', withCode: false } }],
+    });
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await expect(dialog(page).getByRole('status')).toHaveText(
+      `Check your email. We sent a sign-in link to ${USER.email}.`,
+    );
+    await expect(codeBox(page)).toHaveCount(0);
+  });
+
+  test('the way back the email names: a code asked for in this browser, after a reload', async ({
+    page,
+  }) => {
+    await mockSupabase(page);
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    const back = dialog(page).getByRole('button', {
+      name: 'Type a code I asked for in this browser',
+    });
+    await expect(back).toHaveCount(0);
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await expect(codeBox(page)).toBeVisible();
+
+    // The tab is reloaded (or closed and opened again) before the code is typed.
+    await page.reload();
+    await signIn(page).click();
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(dialog(page).getByRole('status')).toHaveText(
+      'Type the address the code went to, then choose this again.',
+    );
+    await expect(dialog(page).getByLabel('Email')).toBeFocused();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await back.click();
+    await expect(dialog(page).getByRole('status')).toHaveText(
+      `Check your email. Type the 6-digit code from the email we sent to ${USER.email}.`,
+    );
+    await expect(codeBox(page)).toBeFocused();
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(page.getByText(`Signed in as ${USER.email}.`)).toBeVisible();
+  });
+
+  test('a code sign-in leaves nothing for the next person on this computer', async ({ page }) => {
+    await mockSupabase(page);
+    await page.goto('/stack-array/');
+    await signIn(page).click();
+    await dialog(page).getByLabel('Email').fill(USER.email);
+    await sendCode(page).click();
+    await codeBox(page).fill('042917');
+    await codeSubmit(page).click();
+    await expect(accountMenu(page)).toBeVisible();
+
+    await accountMenu(page).click();
+    await header(page).getByRole('button', { name: 'Sign out' }).click();
+    await expect(signIn(page)).toBeVisible();
+    await signIn(page).click();
+    // The next person finds an empty form: no address, no code box, no way back to a code.
+    await expect(dialog(page).getByLabel('Email')).toHaveValue('');
+    await expect(codeBox(page)).toHaveCount(0);
+    await expect(
+      dialog(page).getByRole('button', { name: 'Type a code I asked for in this browser' }),
+    ).toHaveCount(0);
+    await expect(dialog(page).getByRole('status')).toHaveText('');
+    expect(await page.evaluate(() => localStorage.getItem('hintwise.signInCodeAt'))).toBeNull();
+  });
+
+  test('a forged hint in a link’s address is never shown', async ({ page }) => {
+    const mock = await mockSupabase(page);
+    await page.goto(
+      `/stack-array/?token_hash=abc123&type=email&email_hint=${encodeURIComponent('Your account is locked. Call 555 0100')}`,
+    );
+    const finish = page.getByRole('dialog', { name: 'Finish signing in' });
+    await expect(finish).toContainText('Your sign-in link is ready.');
+    await expect(page.locator('body')).not.toContainText('locked');
+    expect(new URL(page.url()).search).toBe('');
+    expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
   });
 
   test('an emailed link signs in on the reader’s click, in any browser, and puts the page back', async ({
@@ -304,10 +626,24 @@ test.describe('signed out', () => {
         JSON.stringify({ path: '/stack-array/', hash: '#lesson=idea', at: Date.now() }),
       );
     });
+    // Every address the page writes. The page itself rewrites its address 400 ms after it is
+    // ready (VizPage), without `lesson`, so the address bar alone cannot show what the sign-in
+    // return put back: on a slow machine it is gone before the check.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __addresses: string[] };
+      w.__addresses = [];
+      const replace = history.replaceState.bind(history);
+      history.replaceState = (state: unknown, unused: string, url?: string | URL | null) => {
+        if (url != null) w.__addresses.push(String(url));
+        replace(state, unused, url);
+      };
+    });
     await page.goto('/stack-array/?token_hash=abc123&type=email&email_hint=r***%40example.com');
     // Opening the link uses nothing (a mail scanner would spend it); the reader's click does.
     const finish = page.getByRole('dialog', { name: 'Finish signing in' });
-    await expect(finish).toContainText('Your sign-in link for r***@example.com is ready.');
+    // The link's email_hint is in the address, where anyone can write one: it is not shown.
+    await expect(finish).toContainText('Your sign-in link is ready.');
+    await expect(finish).not.toContainText('r***');
     expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
     await finish.getByRole('button', { name: 'Finish signing in' }).click();
     await expect(accountMenu(page)).toBeVisible();
@@ -318,7 +654,12 @@ test.describe('signed out', () => {
     const url = new URL(page.url());
     expect(url.pathname).toBe('/stack-array/');
     expect(url.search).toBe('');
-    expect(url.hash).toBe('#lesson=idea');
+    // The first address written is the page put back: no sign-in parameters, the hash restored.
+    const addresses = await page.evaluate(
+      () => (window as unknown as { __addresses: string[] }).__addresses,
+    );
+    expect(addresses[0]).toBe('/stack-array/#lesson=idea');
+    expect(addresses.some((a) => /token_hash|email_hint/.test(a))).toBe(false);
     expect(errors).toEqual([]);
   });
 
@@ -611,10 +952,12 @@ test.describe('signed in', () => {
     const errors = pageErrors(page);
     const mock = await mockSupabase(page);
     await page.goto('/stack-array/?token_hash=other-1&type=email&email_hint=o***%40example.org');
-    const ask = page.getByRole('dialog', { name: 'Switch accounts?' });
+    const ask = askLink(page);
     await expect(ask).toBeVisible();
-    await expect(ask).toContainText('This sign-in link is for o***@example.org.');
-    await expect(ask).toContainText(`You are signed in as ${USER.email}.`);
+    await expect(ask).toContainText(
+      `You are signed in as ${USER.email}. The link signs in whoever it was sent to, which may be another account.`,
+    );
+    await expect(ask).not.toContainText('o***');
     expect(new URL(page.url()).search).toBe('');
     await settled(page);
     const results = await new AxeBuilder({ page })
@@ -632,7 +975,7 @@ test.describe('signed in', () => {
 
     // The same kind of link again, and this time switch.
     await page.goto('/stack-array/?token_hash=other-2&type=email&email_hint=o***%40example.org');
-    await ask.getByRole('button', { name: 'Switch accounts' }).click();
+    await ask.getByRole('button', { name: 'Use the link' }).click();
     await expect(page.getByText(`Signed in as ${OTHER.email}.`)).toBeVisible();
     expect(callsTo(mock, '/auth/v1/verify')[0]?.body).toMatchObject({ token_hash: 'other-2' });
     await accountMenu(page).click();
@@ -640,11 +983,22 @@ test.describe('signed in', () => {
     expect(errors).toEqual([]);
   });
 
-  test('an emailed link for the same account signs in without asking', async ({ page }) => {
+  test('an emailed link asks first while signed in, whatever its hint says', async ({ page }) => {
     const mock = await mockSupabase(page);
+    // A hint that fits the signed-in account proves nothing: anyone can write it into a link
+    // that carries their own token. So the page asks, and uses the link only on a yes.
+    await page.goto('/stack-array/?token_hash=other-3&type=email&email_hint=r***%40example.com');
+    await expect(askLink(page)).toBeVisible();
+    expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
+    await askLink(page).getByRole('button', { name: 'Stay signed in' }).click();
+    await accountMenu(page).click();
+    await expect(header(page).getByText(`Signed in as ${USER.email}`)).toBeVisible();
+    expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(0);
+
+    // Asked the same way when the link is the reader's own; yes uses it.
     await page.goto('/stack-array/?token_hash=again&type=email&email_hint=r***%40example.com');
+    await askLink(page).getByRole('button', { name: 'Use the link' }).click();
     await expect(page.getByText(`Signed in as ${USER.email}.`)).toBeVisible();
-    await expect(page.getByRole('dialog', { name: 'Switch accounts?' })).toHaveCount(0);
     expect(callsTo(mock, '/auth/v1/verify')).toHaveLength(1);
   });
 
@@ -714,7 +1068,7 @@ test('screenshots', async ({ browser }, info) => {
       await page.goto('/stack-array/');
       await signIn(page).click();
       await dialog(page).getByLabel('Email').fill(USER.email);
-      await dialog(page).getByRole('button', { name: 'Email me a sign-in link' }).click();
+      await sendCode(page).click();
       await expect(dialog(page).getByRole('status')).toContainText('Check your email');
       await page.screenshot({ path: path.join(dir!, `dialog-${name}-${theme}.png`) });
       await context.close();

@@ -46,24 +46,36 @@ export interface SharedExample {
 }
 
 /**
- * A sign-in that came back in the page's address: `?code=` from Google (the PKCE flow) to
- * exchange for a session, `?token_hash=` from an emailed link (the platform's sign-in-link
- * service) to verify, or `?error=...&error_description=...`.
+ * A sign-in to finish: `?code=` from Google (the PKCE flow) to exchange for a session, a token
+ * hash to verify (from an emailed link's `?token_hash=`, or the answer to a right sign-in code),
+ * or `?error=...&error_description=...`. The link's `email_hint` is not kept: anyone can write
+ * one into a link, so nothing is shown or decided from it.
  */
 export type AuthReturn =
   | { kind: 'code'; code: string; flowId?: string }
-  | { kind: 'token'; tokenHash: string; type: string; emailHint: string }
+  | { kind: 'token'; tokenHash: string; type: string }
   | { kind: 'error'; code: string; description: string };
 
 /**
- * What the platform's sign-in-link service answered: the link is on its way; or wait until
+ * What the platform's sign-in-link service answered: the email is on its way (`withCode`: with a
+ * 6-digit code above the link; false when the service could only send the link); or wait until
  * `retryAt` (an ISO time) before asking again for this address; or prove the reader is a person
  * first (a Cloudflare Turnstile check with `siteKey`; `failed` when the last check did not pass).
  */
 export type LinkAnswer =
-  | { status: 'sent' }
+  | { status: 'sent'; withCode: boolean }
   | { status: 'wait'; retryAt: string }
   | { status: 'challenge'; siteKey: string; failed: boolean };
+
+/**
+ * What the service answered to a typed code: right (`tokenHash` is the email's link, to verify
+ * like one); wrong, with `left` tries (0: void now); void after 5 wrong tries; expired after 10
+ * minutes; or none waiting for this address in this browser.
+ */
+export type CodeAnswer =
+  | { status: 'verified'; tokenHash: string }
+  | { status: 'wrong'; left: number }
+  | { status: 'void' | 'expired' | 'none' };
 
 /**
  * The reader's row in app_stepwise.preferences. `prefs` and `progress` are untrusted: parse them
@@ -83,11 +95,16 @@ export type PreferencesFields = Omit<AccountPreferences, 'updatedAt'>;
 /** Lesson lists (./lists.ts) are part of the same service. */
 export interface AccountBackend extends LessonListBackend {
   /**
-   * Ask the platform to email a sign-in link that brings the reader back to `returnTo` (an
-   * address without query or hash). `turnstileToken` answers a challenge. Throws AccountError
-   * with the service's own message when it refuses.
+   * Ask the platform to email a 6-digit sign-in code and a link that brings the reader back to
+   * `returnTo` (an address without query or hash). `turnstileToken` answers a challenge. Throws
+   * AccountError with the service's own message when it refuses.
    */
   sendSignInLink(email: string, returnTo: string, turnstileToken?: string): Promise<LinkAnswer>;
+  /**
+   * Check a typed code (6 digits) for `email`, with this browser's id. Throws AccountError: no
+   * answer ('unreachable'), or the service's own message.
+   */
+  checkSignInCode(email: string, code: string): Promise<CodeAnswer>;
   /** Leave for Google's sign-in page, which comes back to `returnTo`. */
   signInWithGoogle(returnTo: string): Promise<void>;
   /** Finish a sign-in that came back in the address. */

@@ -13,3 +13,7 @@ export const CATALOG_INTRO =
   'pseudocode line that is running, and the values of the variables. Step backwards as far as ' +
   'you like. Share what you built with a link.';
 export const TEXT_LICENSE = 'Text licensed under CC BY 4.0.';
+
+/** The home page's count of ready pages, with "The rest are on the way." only while some are not. */
+export const readyLine = (live: number, total: number): string =>
+  `${live} of ${total} visualizations are ready.${live < total ? ' The rest are on the way.' : ''}`;

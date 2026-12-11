@@ -8,11 +8,20 @@
     continueWithGoogle,
     declineFinish,
     declineSwitch,
+    dropHeldCode,
     sendSignInLink,
+    signInWithCode,
     signOut,
   } from '../account/account.svelte';
   import { asAccountError } from '../account/backend';
   import { googleG } from '../account/google-g';
+  import {
+    CODE_LENGTH,
+    CODE_MINUTES,
+    codeAskedRecently,
+    codeMessage,
+    ENTER_CODE_LABEL,
+  } from '../account/sign-in-code';
   import { deleteMyData, sync } from '../account/sync.svelte';
   import { loadTurnstile, type Turnstile } from '../account/turnstile';
   import { notify, prefs } from './state.svelte';
@@ -25,13 +34,25 @@
 
   let dialog: HTMLDialogElement | undefined = $state();
   let signInButton: HTMLButtonElement | undefined = $state();
+  let emailInput: HTMLInputElement | undefined = $state();
   let email = $state('');
-  let busy = $state<'' | 'email' | 'google'>('');
+  let busy = $state<'' | 'email' | 'google' | 'code'>('');
+  /** The address a link-only email went to (the service could not keep a code). */
   let sentTo = $state('');
   let problem = $state('');
 
-  // The service may ask to wait before it sends another link to an address (1, 3, 5, 8, 13 and
-  // 21 minutes, growing). "Email me a sign-in link" stays off until then.
+  // The code step: the address the code went to (empty: the email form shows), what was sent,
+  // the code typed, and why the last one did not sign in.
+  let codeFor = $state('');
+  let codeNote = $state('');
+  let code = $state('');
+  let codeError = $state('');
+  let codeInput: HTMLInputElement | undefined = $state();
+  /** This browser asked for a code in the last 10 minutes: offer the way back the email names. */
+  let codeRecent = $state(false);
+
+  // The service may ask to wait before it sends another email to an address (1, 3, 5, 8, 13 and
+  // 21 minutes, growing). "Email me a sign-in code" stays off until then.
   let waitUntil = $state(0);
   let now = $state(Date.now());
   const waiting = $derived(waitUntil > now);
@@ -90,8 +111,23 @@
     try {
       const answer = await sendSignInLink(to, token);
       if (answer.status === 'sent') {
-        sentTo = to;
         endChallenge();
+        if (answer.withCode) {
+          const again = codeFor === to;
+          codeFor = to;
+          code = '';
+          codeError = '';
+          codeRecent = true;
+          codeNote = again
+            ? `We sent a new code to ${to}. Earlier codes no longer work.`
+            : `We sent a ${CODE_LENGTH}-digit code to ${to}. It works for ${CODE_MINUTES} minutes, in this browser.`;
+          await tick();
+          codeInput?.focus();
+        } else {
+          // The service could not keep a code, so the email has the link only.
+          codeFor = '';
+          sentTo = to;
+        }
       } else if (answer.status === 'wait') {
         now = Date.now();
         waitUntil = Date.parse(answer.retryAt);
@@ -112,8 +148,11 @@
   function open() {
     problem = '';
     sentTo = '';
+    codeRecent = codeAskedRecently();
     endChallenge();
     dialog?.showModal();
+    // Back with a code step open (the dialog was closed meanwhile): straight to the code box.
+    if (codeFor) void tick().then(() => codeInput?.focus());
     // Load the account library now, so the buttons answer at once.
     connect().catch((e: unknown) => (problem = asAccountError(e).message));
   }
@@ -122,12 +161,87 @@
     dialog?.close();
   }
 
+  // Closed (Escape, Close, the backdrop, or signed in): a code typed here goes, and so does a
+  // sign-in kept after a lost connection, so the next person at this computer finds neither.
+  function closed() {
+    dropHeldCode();
+    code = '';
+    codeError = '';
+  }
+
   function emailLink(e: SubmitEvent) {
     e.preventDefault();
     const to = email.trim();
     if (!to || waiting || busy) return;
     void request(to);
   }
+
+  async function checkCode(e: SubmitEvent) {
+    e.preventDefault();
+    if (busy) return;
+    busy = 'code';
+    codeError = '';
+    const result = await signInWithCode(codeFor, code);
+    busy = '';
+    if (result.status === 'signed-in') {
+      // The dialog goes with the signed-out view: the focus goes to the account menu.
+      dialog?.close();
+      await tick();
+      accountSummary?.focus();
+      return;
+    }
+    codeError = codeMessage(result);
+    await tick();
+    codeInput?.focus();
+    codeInput?.select();
+  }
+
+  function resend() {
+    if (busy || waiting || !codeFor) return;
+    void request(codeFor);
+  }
+
+  async function otherEmail() {
+    dropHeldCode();
+    codeFor = '';
+    code = '';
+    codeError = '';
+    problem = '';
+    await tick();
+    emailInput?.focus();
+  }
+
+  /** ENTER_CODE_LABEL: the code step for the address typed above. */
+  async function haveCode() {
+    const to = email.trim();
+    problem = '';
+    if (!/^[^@\s]+@[^@\s]+$/.test(to)) {
+      problem = 'Type the address the code went to, then choose this again.';
+      emailInput?.focus();
+      return;
+    }
+    dropHeldCode();
+    codeFor = to;
+    code = '';
+    codeError = '';
+    codeNote = `Type the ${CODE_LENGTH}-digit code from the email we sent to ${to}.`;
+    await tick();
+    codeInput?.focus();
+  }
+
+  // Signed in (here or in another tab): what was typed for the last sign-in goes, so that the next
+  // person on this computer does not find it in the dialog.
+  $effect(() => {
+    if (!account.user) return;
+    email = '';
+    sentTo = '';
+    problem = '';
+    codeFor = '';
+    codeNote = '';
+    code = '';
+    codeError = '';
+    codeRecent = false;
+  });
 
   async function google() {
     busy = 'google';
@@ -143,6 +257,7 @@
 
   // The account menu, signed in.
   let menu: HTMLDetailsElement | undefined = $state();
+  let accountSummary: HTMLElement | undefined = $state();
   let notifyBusy = $state(false);
 
   async function setNotify(e: Event & { currentTarget: HTMLInputElement }) {
@@ -224,7 +339,7 @@
 
 {#if account.user}
   <details class="account-menu" bind:this={menu}>
-    <summary class="btn small">Account</summary>
+    <summary class="btn small" bind:this={accountSummary}>Account</summary>
     <div class="menu card">
       <p>Signed in as <strong class="email">{account.user.email ?? 'you'}</strong></p>
       <ListsMenuEntry />
@@ -256,6 +371,7 @@
     bind:this={dialog}
     class="signin card"
     aria-labelledby="signin-title"
+    onclose={closed}
     onclick={(e) => {
       // A click on the backdrop (outside the box) closes it.
       if (e.target === dialog) close();
@@ -281,41 +397,101 @@
 
       <div class="or" aria-hidden="true"><span>or</span></div>
 
-      <form onsubmit={emailLink}>
-        <label for="signin-email">Email</label>
-        <div class="row">
-          <input
-            id="signin-email"
-            class="field grow"
-            type="email"
-            autocomplete="email"
-            required
-            bind:value={email}
-          />
-          <button class="gsi" type="submit" disabled={busy !== '' || waiting}>
-            {busy === 'email' ? 'Sending…' : 'Email me a sign-in link'}
-          </button>
-        </div>
-        {#if challenge}
-          <div class="check">
-            <p>
-              {challenge.failed
-                ? 'That check did not work; try again.'
-                : 'One more step before we send the link: the check below.'}
+      {#if codeFor}
+        <div class="code-step">
+          <p id="signin-code-note" class="status" class:problem={!!problem} role="status">
+            {#if problem}
+              {problem}
+            {:else}
+              <strong>Check your email.</strong>
+              {codeNote}{waiting ? ` You can ask for another code at ${clock(waitUntil)}.` : ''}
+            {/if}
+          </p>
+          <form onsubmit={checkCode} novalidate>
+            <label for="signin-code">Sign-in code</label>
+            <p id="signin-code-hint" class="small muted">
+              {CODE_LENGTH} digits, from the email. Its link works too, in any browser.
             </p>
-            <div class="widget" bind:this={widgetBox}></div>
+            <div class="row">
+              <!-- No maxlength or pattern: "123 456" and "123-456" paste in whole. -->
+              <input
+                id="signin-code"
+                class="field grow code"
+                type="text"
+                name="code"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="signin-code-note signin-code-hint signin-code-error"
+                aria-invalid={codeError ? 'true' : undefined}
+                bind:this={codeInput}
+                bind:value={code}
+                oninput={() => (codeError = '')}
+              />
+              <button class="gsi" type="submit" disabled={busy !== ''}>
+                {busy === 'code' ? 'Signing in…' : 'Sign in'}
+              </button>
+            </div>
+            <p id="signin-code-error" class="problem" role="alert">{codeError}</p>
+          </form>
+          <div class="actions">
+            <button
+              class="btn small"
+              type="button"
+              onclick={resend}
+              disabled={busy !== '' || waiting}
+            >
+              {busy === 'email' ? 'Sending…' : 'Send a new code'}
+            </button>
+            <button class="btn small" type="button" onclick={otherEmail} disabled={busy !== ''}>
+              Use a different email address
+            </button>
           </div>
-        {/if}
-        <p class="status" class:problem={!!problem} role="status">
-          {#if problem}
-            {problem}
-          {:else if sentTo}
-            <strong>Check your email.</strong> We sent a sign-in link to {sentTo}.
-          {:else if waiting}
-            {`You can ask for another link at ${clock(waitUntil)}.`}
+        </div>
+      {:else}
+        <form onsubmit={emailLink}>
+          <label for="signin-email">Email</label>
+          <div class="row">
+            <input
+              id="signin-email"
+              class="field grow"
+              type="email"
+              autocomplete="email"
+              required
+              bind:this={emailInput}
+              bind:value={email}
+            />
+            <button class="gsi" type="submit" disabled={busy !== '' || waiting}>
+              {busy === 'email' ? 'Sending…' : 'Email me a sign-in code'}
+            </button>
+          </div>
+          {#if codeRecent}
+            <button class="btn small have-code" type="button" onclick={haveCode}>
+              {ENTER_CODE_LABEL}
+            </button>
           {/if}
-        </p>
-      </form>
+          <p class="status" class:problem={!!problem} role="status">
+            {#if problem}
+              {problem}
+            {:else if sentTo}
+              <strong>Check your email.</strong> We sent a sign-in link to {sentTo}.
+            {:else if waiting}
+              {`You can ask for another code at ${clock(waitUntil)}.`}
+            {/if}
+          </p>
+        </form>
+      {/if}
+      {#if challenge}
+        <div class="check">
+          <p>
+            {challenge.failed
+              ? 'That check did not work; try again.'
+              : 'One more step before we send the code: the check below.'}
+          </p>
+          <div class="widget" bind:this={widgetBox}></div>
+        </div>
+      {/if}
 
       <p class="privacy small muted">
         Your account keeps your email address, a display name, the examples you save, your lesson
@@ -390,15 +566,14 @@
 >
   {#if account.switchTo}
     <div class="box">
-      <h2 id="switch-title">Switch accounts?</h2>
+      <h2 id="switch-title">Use this sign-in link?</h2>
       <p>
-        This sign-in link is for <strong class="email"
-          >{account.switchTo.hint || 'another address'}</strong
-        >. You are signed in as
-        <strong class="email">{account.user?.email ?? 'someone else'}</strong>.
+        You are signed in as
+        <strong class="email">{account.user?.email ?? 'someone'}</strong>. The link signs in whoever
+        it was sent to, which may be another account.
       </p>
       <div class="actions">
-        <button class="btn" onclick={() => void confirmSwitch()}>Switch accounts</button>
+        <button class="btn" onclick={() => void confirmSwitch()}>Use the link</button>
         <button class="btn" onclick={() => declineSwitch()}>Stay signed in</button>
       </div>
     </div>
@@ -414,13 +589,7 @@
   {#if account.finishLink}
     <div class="box">
       <h2 id="finish-title">Finish signing in</h2>
-      <p>
-        {#if account.finishLink.hint}
-          Your sign-in link for <strong class="email">{account.finishLink.hint}</strong> is ready.
-        {:else}
-          Your sign-in link is ready.
-        {/if}
-      </p>
+      <p>Your sign-in link is ready.</p>
       <div class="actions">
         <button class="btn" onclick={() => void confirmFinish()}>Finish signing in</button>
         <button class="btn" onclick={() => declineFinish()}>Not now</button>
@@ -666,6 +835,22 @@
   .check {
     display: grid;
     gap: 6px;
+  }
+
+  .code-step {
+    display: grid;
+    gap: 8px;
+  }
+
+  .code {
+    font-family: var(--mono);
+    letter-spacing: 0.12em;
+  }
+
+  .have-code {
+    justify-self: start;
+    white-space: normal;
+    text-align: left;
   }
 
   .widget {

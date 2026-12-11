@@ -415,7 +415,7 @@ test('screenshots', async ({ browser }, info) => {
       await page.screenshot({ path: path.join(dir!, `delete-${name}-${theme}.png`) });
       // An emailed link for another account.
       await page.goto('/stack-array/?token_hash=other-1&type=email&email_hint=o***%40example.org');
-      await expect(page.getByRole('dialog', { name: 'Switch accounts?' })).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Use this sign-in link?' })).toBeVisible();
       await page.screenshot({ path: path.join(dir!, `switch-${name}-${theme}.png`) });
       await context.close();
 
@@ -430,7 +430,7 @@ test('screenshots', async ({ browser }, info) => {
       await p.goto('/stack-array/');
       await signIn(p).click();
       await p.getByRole('dialog', { name: 'Sign in' }).getByLabel('Email').fill(USER.email);
-      await p.getByRole('button', { name: 'Email me a sign-in link' }).click();
+      await p.getByRole('button', { name: 'Email me a sign-in code' }).click();
       await expect(p.getByRole('button', { name: 'Pass the test check' })).toBeVisible();
       await p.screenshot({ path: path.join(dir!, `challenge-${name}-${theme}.png`) });
       await out.close();

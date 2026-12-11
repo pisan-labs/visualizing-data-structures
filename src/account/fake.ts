@@ -13,6 +13,7 @@ import {
   type AccountExample,
   type AccountPreferences,
   type AccountUser,
+  type CodeAnswer,
   type LinkAnswer,
 } from './backend';
 import { fakeLessonLists, type FakeListStore } from './lists-fake';
@@ -51,8 +52,15 @@ export interface FakeBackend extends AccountBackend {
   failWith: AccountErrorKind | null;
   /** Emails a sign-in link was sent to, in order. */
   readonly linksSent: { email: string; returnTo: string; turnstileToken?: string }[];
-  /** What the next sign-in-link requests answer instead of "sent", in order. */
+  /** What the next sign-in-link requests answer instead of "sent" with a code, in order. */
   readonly linkAnswers: LinkAnswer[];
+  /** Codes checked, in order. */
+  readonly codesChecked: { email: string; code: string }[];
+  /**
+   * What the next code checks answer, in order; then a right code, whose token signs in as the
+   * address it was for.
+   */
+  readonly codeAnswers: CodeAnswer[];
   /** Every preferences write that reached the server (refused ones included). */
   readonly preferenceWrites: { owner: string; accepted: boolean }[];
   readonly server: FakeServer;
@@ -80,6 +88,8 @@ export function createFakeBackend(server: FakeServer = createFakeServer()): Fake
     failWith: null,
     linksSent: [],
     linkAnswers: [],
+    codesChecked: [],
+    codeAnswers: [],
     preferenceWrites: [],
     googleReturns: [],
     rows,
@@ -95,10 +105,16 @@ export function createFakeBackend(server: FakeServer = createFakeServer()): Fake
     async sendSignInLink(email, returnTo, turnstileToken) {
       check();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AccountError('email');
-      const answer = fake.linkAnswers.shift() ?? { status: 'sent' };
+      const answer = fake.linkAnswers.shift() ?? { status: 'sent', withCode: true };
       if (answer.status === 'sent')
         fake.linksSent.push({ email, returnTo, ...(turnstileToken ? { turnstileToken } : {}) });
       return answer;
+    },
+
+    async checkSignInCode(email, code) {
+      check();
+      fake.codesChecked.push({ email, code });
+      return fake.codeAnswers.shift() ?? { status: 'verified', tokenHash: `code-for:${email}` };
     },
 
     async signInWithGoogle(returnTo) {
@@ -111,6 +127,8 @@ export function createFakeBackend(server: FakeServer = createFakeServer()): Fake
       if (ret.kind === 'error')
         throw new AccountError('link', `Sign-in did not work: ${ret.description}`);
       if (ret.kind === 'token' && ret.tokenHash === 'used') throw new AccountError('link');
+      if (ret.kind === 'token' && ret.tokenHash.startsWith('code-for:'))
+        return fake.signInAs(ret.tokenHash.slice('code-for:'.length));
       return fake.signInAs('returned@example.com');
     },
 

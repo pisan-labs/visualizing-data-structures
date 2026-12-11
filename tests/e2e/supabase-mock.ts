@@ -84,8 +84,13 @@ export interface MockOptions {
   preferences?: PrefRow;
   /** The database has no preferences table or delete_my_data (0002 not applied). */
   noPreferences?: boolean;
-  /** The sign-in-link service's answers, in order; then "sent". */
+  /** The sign-in-link service's answers to requests for an email, in order; then "sent". */
   links?: LinkReply[];
+  /**
+   * Its answers to typed codes (`action: 'verify'`), in order; then a right code, whose token
+   * (`from-code`) signs in as USER.
+   */
+  codes?: LinkReply[];
 }
 
 export interface Mock {
@@ -152,6 +157,7 @@ export async function mockSupabase(page: Page, options: MockOptions = {}): Promi
     items: options.items ?? [],
   };
   const links = [...(options.links ?? [])];
+  const codes = [...(options.codes ?? [])];
   page.on('request', (req: Request) => {
     if (/\/assets\/supabase-[\w-]+\.js$/.test(req.url())) mock.chunks.push(req.url());
   });
@@ -197,7 +203,19 @@ export async function mockSupabase(page: Page, options: MockOptions = {}): Promi
       case '/auth/v1/user':
         return json(200, other ? OTHER : USER);
       case '/functions/v1/sign-in-link': {
-        const reply = links.shift() ?? { status: 200, body: { status: 'sent' } };
+        const asked = (body ?? {}) as { action?: string; withCode?: boolean };
+        if (asked.action === 'verify') {
+          const reply = codes.shift() ?? {
+            status: 200,
+            body: { status: 'verified', tokenHash: 'from-code' },
+          };
+          return json(reply.status, reply.body);
+        }
+        // As the service does: a code above the link only when the page asks for one.
+        const reply = links.shift() ?? {
+          status: 200,
+          body: asked.withCode === true ? { status: 'sent', withCode: true } : { status: 'sent' },
+        };
         return json(reply.status, reply.body);
       }
       case '/auth/v1/verify': {

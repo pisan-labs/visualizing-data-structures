@@ -265,6 +265,13 @@ test.describe('signed out', () => {
     await expect(dialog(page)).toContainText(
       'send nothing under Global Privacy Control. This check is run by Cloudflare.',
     );
+    // What email sign-in keeps in this browser, and what removes it (TR-stepwise-1).
+    await expect(dialog(page)).toContainText(
+      'Asking for a sign-in email keeps two things in this browser: a random id for this browser,',
+    );
+    await expect(dialog(page)).toContainText(
+      "Signing in removes the time; the id stays until you clear this site's data.",
+    );
     const stub = () =>
       page.evaluate(
         () =>

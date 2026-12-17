@@ -498,8 +498,12 @@
         lists, your settings (theme, speed, detail, code view and tab), your progress, the last
         release you saw, and whether you want email about new pages. With Google, it also keeps what
         Google sends: your name, picture link and Google account id. One account works on every
-        HintWise app and is stored in the US. Pages count visits and clicks anonymously, with no
-        cookies and nothing kept in your browser, and send nothing under Global Privacy Control.{challenge
+        HintWise app and is stored in the US. Asking for a sign-in email keeps two things in this
+        browser: a random id for this browser, so the sign-in service can tell repeated requests
+        apart and accept a code only here, and the time you last asked for a code (never your
+        address or the code). Signing in removes the time; the id stays until you clear this site's
+        data. Pages count visits and clicks anonymously, with no cookies and nothing kept in your
+        browser, and send nothing under Global Privacy Control.{challenge
           ? ' This check is run by Cloudflare.'
           : ''}
       </p>

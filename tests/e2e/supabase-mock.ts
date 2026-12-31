@@ -44,7 +44,7 @@ const OTHER_TOKEN = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
   exp: 4102444800,
   role: 'authenticated',
 })}.c2lnbmF0dXJl`;
-const OTHER_SESSION = { ...SESSION, access_token: OTHER_TOKEN, user: OTHER };
+export const OTHER_SESSION = { ...SESSION, access_token: OTHER_TOKEN, user: OTHER };
 
 /** A row of app_stepwise.preferences, as PostgREST returns it. */
 export interface PrefRow {

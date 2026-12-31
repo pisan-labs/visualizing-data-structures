@@ -7,14 +7,14 @@ import type { SavedExample } from '../engine/types';
 import {
   asAccountError,
   LIMITS,
-  type AccountBackend,
   type AccountError,
   type AccountExample,
+  type PersonBackend,
 } from './backend';
 
 /** Save the page's work in the account under this name. */
 export function saveToAccount(
-  backend: AccountBackend,
+  backend: PersonBackend,
   title: string,
   example: SavedExample,
 ): Promise<AccountExample> {
@@ -61,7 +61,7 @@ export function notYetCopied(userId: string, library: LibraryItem[]): LibraryIte
  * (no network) carries on where it stopped next time. Never throws.
  */
 export async function copyBrowserExamples(
-  backend: AccountBackend,
+  backend: PersonBackend,
   userId: string,
   library: LibraryItem[],
 ): Promise<{ copied: number; left: number; error: AccountError | null }> {

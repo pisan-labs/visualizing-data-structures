@@ -13,7 +13,7 @@
     signInWithCode,
     signOut,
   } from '../account/account.svelte';
-  import { asAccountError } from '../account/backend';
+  import { asAccountError, type AccountUser } from '../account/backend';
   import { googleG } from '../account/google-g';
   import {
     CODE_LENGTH,
@@ -290,10 +290,13 @@
   let deleting = $state(false);
   let deleted = $state(false);
   let deleteProblem = $state('');
+  /** Whose data the open question is about: the reader the page showed as it opened. */
+  let deleteFor = $state.raw<AccountUser | null>(null);
 
   async function askDelete() {
     deleted = false;
     deleteProblem = '';
+    deleteFor = account.user;
     if (menu) menu.open = false;
     deleteDialog?.showModal();
     await tick();
@@ -304,7 +307,7 @@
     deleting = true;
     deleteProblem = '';
     try {
-      await deleteMyData();
+      await deleteMyData(deleteFor);
       deleted = true;
       await tick();
       closeButton?.focus();
@@ -531,7 +534,10 @@
         >
       </div>
     {:else}
-      <p>This deletes, for good, the rows StepWise keeps in your account:</p>
+      <p>
+        This deletes, for good, the rows StepWise keeps in your account,
+        <strong class="email">{deleteFor?.email ?? deleteFor?.id}</strong>:
+      </p>
       <ul>
         <li>your saved examples;</li>
         <li>

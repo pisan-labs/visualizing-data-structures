@@ -13,6 +13,7 @@ import {
   type AccountUser,
   type AuthReturn,
   type LinkAnswer,
+  type PersonBackend,
   type SharedExample,
 } from './backend';
 import { accountConfig, SESSION_KEY } from './config';
@@ -93,7 +94,10 @@ const supabase: Factory = async () => {
 let factory: Factory = supabase;
 let backend: Promise<AccountBackend> | null = null;
 
-/** The account service, loaded the first time it is asked for. Throws AccountError. */
+/**
+ * The account service, loaded the first time it is asked for. Throws AccountError. For a
+ * person's rows use connectAs.
+ */
 export function connect(): Promise<AccountBackend> {
   if (!account.enabled) return Promise.reject(new AccountError('off'));
   backend ??= factory().then(
@@ -109,6 +113,16 @@ export function connect(): Promise<AccountBackend> {
   );
   return backend;
 }
+
+/**
+ * The calls of one person, for work done in their name: `connectAs(id)` keeps whom the page shows
+ * now, and the function it returns connects as them, however long after. A call is sent only while
+ * they are the one signed in in this browser (else it throws AccountError('moved')).
+ */
+export const connectAs =
+  (personId: string): (() => Promise<PersonBackend>) =>
+  async () =>
+    (await connect()).forPerson(personId);
 
 /** For unit tests: use this backend (null puts the real one back). */
 export function useBackendForTests(b: AccountBackend | null): void {

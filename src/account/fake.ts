@@ -85,6 +85,20 @@ export function createFakeBackend(server: FakeServer = createFakeServer()): Fake
   };
 
   const fake: FakeBackend = {
+    // One person's calls, refused while the session is somebody else's or nobody's.
+    forPerson: (id) =>
+      new Proxy(fake, {
+        get(target, key) {
+          const f = Reflect.get(target, key) as unknown;
+          if (typeof f !== 'function') return f;
+          return async (...args: unknown[]) => {
+            check();
+            if (user?.id !== id) throw new AccountError(user ? 'moved' : 'expired');
+            return (f as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }),
+
     failWith: null,
     linksSent: [],
     linkAnswers: [],

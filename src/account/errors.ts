@@ -1,4 +1,14 @@
-import { AccountError } from './backend';
+import { AccountError, MESSAGES, type AccountErrorKind } from './backend';
+
+const REFUSED = 'stepwise-account-refused:';
+
+/**
+ * What a person's own client (./person-client.ts) throws instead of sending a request.
+ * supabase-js answers it as an error whose message holds this one's, and toAccountError reads the
+ * kind back. An AbortError, because supabase-js tries a read again after any other error.
+ */
+export const refusal = (kind: AccountErrorKind): DOMException =>
+  new DOMException(REFUSED + kind, 'AbortError');
 
 /**
  * Turn whatever an account call threw or returned as an error (a Supabase AuthError or
@@ -18,6 +28,9 @@ export function toAccountError(raw: unknown, status?: number): AccountError {
   const code = typeof e.code === 'string' ? e.code : '';
   const http = typeof e.status === 'number' ? e.status : (status ?? -1);
 
+  // A request this browser refused to send.
+  const refused = message.split(REFUSED)[1]?.match(/^\w+/)?.[0];
+  if (refused && refused in MESSAGES) return new AccountError(refused as AccountErrorKind);
   // Named problems first: some of supabase-js's own errors carry status 500.
   if (name === 'AuthPKCECodeVerifierMissingError') return new AccountError('browser');
   if (

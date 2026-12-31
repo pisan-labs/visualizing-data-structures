@@ -1,5 +1,4 @@
-import { connect } from '../account/account.svelte';
-import { asAccountError, type AccountBackend } from '../account/backend';
+import { asAccountError, type PersonBackend } from '../account/backend';
 import {
   LIST_LIMITS,
   LIST_MESSAGES,
@@ -25,7 +24,8 @@ export class ListShelf {
 
   private pending: Promise<void> | null = null;
 
-  constructor(private readonly backend: () => Promise<AccountBackend> = connect) {}
+  /** `backend`: the person's calls, connectAs(id). */
+  constructor(private readonly backend: () => Promise<PersonBackend>) {}
 
   /** Load the lists if they are not loaded yet (or failed to load); once at a time. */
   ensure(): Promise<void> {
@@ -167,7 +167,7 @@ export class ListShelf {
    * Run a change to one list. The list is played afresh next time; one deleted elsewhere
    * (another tab, another computer) comes off the shelf.
    */
-  private async guard<T>(listId: string, work: (b: AccountBackend) => Promise<T>): Promise<T> {
+  private async guard<T>(listId: string, work: (b: PersonBackend) => Promise<T>): Promise<T> {
     forgetPlayList(listId);
     try {
       return await work(await this.backend());

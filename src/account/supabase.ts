@@ -16,13 +16,15 @@ import {
   type AccountUser,
   type AuthReturn,
   type NewAccountExample,
+  type PersonBackend,
   type PreferencesFields,
   type SharedExample,
 } from './backend';
 import { SESSION_KEY, type AccountConfig } from './config';
 import { toAccountError } from './errors';
-import { supabaseLessonLists } from './lists-supabase';
+import { readSharedLessonList, supabaseLessonLists } from './lists-supabase';
 import { browserId, checkSignInCode, requestSignInLink } from './link-service';
+import { personClients, type Person } from './person-client';
 
 /** A request that gets no answer in this long counts as unreachable. */
 const TIMEOUT_MS = 15_000;
@@ -92,6 +94,8 @@ function fetchWithTimeout(base: typeof fetch): typeof fetch {
 }
 
 export interface SupabaseOptions {
+  /** For tests: the pause between two looks for a person's session (./person-client.ts). */
+  pauseMs?: number;
   /** For tests: answer requests without a network. */
   fetch?: typeof fetch;
   /** For tests: keep the session somewhere other than localStorage. */
@@ -102,6 +106,15 @@ export interface SupabaseOptions {
   };
 }
 
+/** Run an account call; anything it throws becomes an AccountError. */
+async function guard<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    throw toAccountError(e);
+  }
+}
+
 /** Accounts whose HintWise profile this browser has made sure of (platform.ensure_profile). */
 const PROFILES = 'account-profiles';
 
@@ -110,6 +123,7 @@ export function createSupabaseBackend(
   options: SupabaseOptions = {},
 ): AccountBackend {
   const baseFetch: typeof fetch = options.fetch ?? ((...a) => fetch(...a));
+  // For signing in and out, and for whose session this browser holds: never for anyone's rows.
   const client = createClient(config.url, config.anonKey, {
     auth: {
       flowType: 'pkce',
@@ -122,28 +136,9 @@ export function createSupabaseBackend(
       storageKey: SESSION_KEY,
       ...(options.storage ? { storage: options.storage } : {}),
     },
-    db: { schema: 'app_stepwise' },
     global: { fetch: fetchWithTimeout(baseFetch) },
   });
-  const table = () => client.from('saved_examples');
-  const preferences = () => client.from('preferences');
-
-  /** Run an account call; anything it throws becomes an AccountError. */
-  async function guard<T>(work: () => Promise<T>): Promise<T> {
-    try {
-      return await work();
-    } catch (e) {
-      throw toAccountError(e);
-    }
-  }
-
-  async function userId(): Promise<string> {
-    const { data, error } = await client.auth.getSession();
-    if (error) throw toAccountError(error);
-    const id = data.session?.user.id;
-    if (!id) throw new AccountError('expired');
-    return id;
-  }
+  const people = personClients(client, config, fetchWithTimeout(baseFetch), options.pauseMs);
 
   /**
    * Make sure the shared HintWise profile exists, once per account in this browser. Best
@@ -153,9 +148,9 @@ export function createSupabaseBackend(
     if (!user) return;
     const done = readJson<string[]>(PROFILES, []);
     if (Array.isArray(done) && done.includes(user.id)) return;
-    client
-      .schema('platform')
-      .rpc('ensure_profile')
+    people
+      .forPerson(user.id)
+      .then((own) => own.schema('platform').rpc('ensure_profile'))
       .then(
         ({ error }) => {
           if (!error) writeJson(PROFILES, [...(Array.isArray(done) ? done : []), user.id]);
@@ -167,6 +162,12 @@ export function createSupabaseBackend(
   const sessionUser = (session: Session | null): AccountUser | null => toUser(session?.user);
 
   return {
+    ...personBackend(async () => {
+      const id = await people.whoever();
+      return { id, client: await people.forPerson(id) };
+    }),
+    forPerson: (id) => personBackend(async () => ({ id, client: await people.forPerson(id) })),
+
     sendSignInLink: (email, returnTo, turnstileToken) =>
       guard(() =>
         requestSignInLink(
@@ -260,10 +261,30 @@ export function createSupabaseBackend(
       return () => data.subscription.unsubscribe();
     },
 
+    readSharedExample: (id: string) =>
+      guard(async () => {
+        if (!isExampleId(id)) return null;
+        // Readers without an account get no access to the table itself: a function returns a
+        // shared row's content and nothing else.
+        const { data, error, status } = await people
+          .anonymous()
+          .rpc('shared_example', { p_id: id })
+          .maybeSingle();
+        if (error) throw toAccountError(error, status);
+        return (data as SharedExample | null) ?? null;
+      }),
+    readSharedLessonList: (id) => guard(() => readSharedLessonList(people.anonymous(), id)),
+  };
+}
+
+/** The calls on a person's rows. `person` checks, before each call, that the session is theirs. */
+function personBackend(person: () => Promise<Person>): PersonBackend {
+  return {
     listExamples: (viz) =>
       guard(async () => {
-        const owner = await userId();
-        const { data, error, status } = await table()
+        const { id: owner, client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .select(COLUMNS)
           .eq('owner', owner)
           .eq('viz', viz)
@@ -274,8 +295,9 @@ export function createSupabaseBackend(
 
     createExample: (input: NewAccountExample) =>
       guard(async () => {
-        await userId();
-        const { data, error, status } = await table()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .insert({
             viz: input.viz,
             title: input.title,
@@ -292,8 +314,9 @@ export function createSupabaseBackend(
     updateExample: (id: string, patch: AccountExamplePatch) =>
       guard(async () => {
         if (!isExampleId(id)) throw new AccountError('missing');
-        await userId();
-        const { data, error, status } = await table()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .update(patch)
           .eq('id', id)
           .select(COLUMNS)
@@ -305,29 +328,22 @@ export function createSupabaseBackend(
     deleteExample: (id: string) =>
       guard(async () => {
         if (!isExampleId(id)) throw new AccountError('missing');
-        await userId();
-        const { data, error, status } = await table().delete().eq('id', id).select('id');
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
+          .delete()
+          .eq('id', id)
+          .select('id');
         if (error) throw toAccountError(error, status);
         if (!data?.length) throw new AccountError('missing');
       }),
 
-    readSharedExample: (id: string) =>
-      guard(async () => {
-        if (!isExampleId(id)) return null;
-        // Readers without an account get no access to the table itself: a function returns a
-        // shared row's content and nothing else.
-        const { data, error, status } = await client
-          .rpc('shared_example', { p_id: id })
-          .maybeSingle();
-        if (error) throw toAccountError(error, status);
-        return (data as SharedExample | null) ?? null;
-      }),
-
-    ...supabaseLessonLists(client, userId),
+    ...supabaseLessonLists(person),
     readPreferences: () =>
       guard(async () => {
-        const owner = await userId();
-        const { data, error, status } = await preferences()
+        const { id: owner, client } = await person();
+        const { data, error, status } = await client
+          .from('preferences')
           .select(PREF_COLUMNS)
           .eq('owner', owner)
           .maybeSingle();
@@ -337,9 +353,10 @@ export function createSupabaseBackend(
 
     writePreferences: (fields, seen) =>
       guard(async () => {
-        const owner = await userId();
+        const { id: owner, client } = await person();
         if (seen === null) {
-          const { data, error, status } = await preferences()
+          const { data, error, status } = await client
+            .from('preferences')
             .insert({ owner, ...toPrefRow(fields) })
             .select(PREF_COLUMNS)
             .single();
@@ -349,7 +366,8 @@ export function createSupabaseBackend(
           return fromPrefRow(data as PrefRow);
         }
         // Only if the row is still the copy the fields were merged from.
-        const { data, error, status } = await preferences()
+        const { data, error, status } = await client
+          .from('preferences')
           .update(toPrefRow(fields))
           .eq('owner', owner)
           .eq('updated_at', seen)
@@ -361,7 +379,7 @@ export function createSupabaseBackend(
 
     deleteMyData: () =>
       guard(async () => {
-        const owner = await userId();
+        const { id: owner, client } = await person();
         // One call deletes this reader's rows in every app_stepwise table (0002_preferences.sql).
         const { error, status } = await client.rpc('delete_my_data');
         if (!error) return;

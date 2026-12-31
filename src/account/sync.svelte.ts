@@ -14,13 +14,13 @@
 import { applyPrefs, clearPrefs, onPrefChange, storedPrefs } from '../ui/state.svelte';
 import { progress } from '../ui/progress.svelte';
 import { applySeen, clearSeen, onSeenChange, seen } from '../ui/new-since.svelte';
-import { account, connect, onAccountUser, signOut, startupChecked } from './account.svelte';
+import { account, connectAs, onAccountUser, signOut, startupChecked } from './account.svelte';
 import {
   AccountError,
   asAccountError,
-  type AccountBackend,
   type AccountPreferences,
   type AccountUser,
+  type PersonBackend,
 } from './backend';
 import { forgetCopied } from './library';
 import {
@@ -76,7 +76,8 @@ export class AccountSync {
   private generation = 0;
 
   constructor(
-    private readonly backend: () => Promise<AccountBackend>,
+    /** The calls of the reader with this id. */
+    private readonly backend: (userId: string) => Promise<PersonBackend>,
     private readonly local: LocalCopy,
     private readonly delayMs = SYNC_DELAY_MS,
   ) {}
@@ -168,9 +169,11 @@ export class AccountSync {
 
   private async syncOnce(gen: number): Promise<AccountError | null> {
     const live = () => gen === this.generation;
+    // The reader this sync is for, whoever the page shows by the time an answer comes.
+    const userId = this.userId!;
     this.status = 'syncing';
     try {
-      const b = await this.backend();
+      const b = await this.backend(userId);
       if (!live()) return null;
       // Each round reads (when needed), merges, and writes only if the account lacks something.
       // A refused write means the row changed meanwhile, so the next round reads it again.
@@ -258,7 +261,7 @@ const browserCopy: LocalCopy = {
 };
 
 /** The app's sync, following the signed-in reader. */
-export const sync = new AccountSync(connect, browserCopy);
+export const sync = new AccountSync((id) => connectAs(id)(), browserCopy);
 
 if (typeof window !== 'undefined') {
   onAccountUser((user) => sync.userChanged(user));
@@ -283,23 +286,27 @@ export async function accountSettled(): Promise<void> {
  * "Delete my StepWise data": the reader's rows in app_stepwise (saved examples, preferences,
  * lesson lists), then this browser's copies of what the account keeps (settings, progress, the
  * last release seen), then sign out here. Throws AccountError, and then nothing has changed.
+ * `user` is the reader the question named: nobody else's data is deleted, whoever is signed in by
+ * the time they say yes.
  */
-export async function deleteMyData(): Promise<void> {
-  const user = account.user;
+export async function deleteMyData(user: AccountUser | null = account.user): Promise<void> {
   if (!user) throw new AccountError('expired');
-  const b = await connect();
+  const b = await connectAs(user.id)();
+  // The page has moved on to somebody else: leave them and their sync alone.
+  if (account.user?.id !== user.id) throw new AccountError('moved');
   // No write may land after the delete: stop, and let one already sent finish first.
   sync.stop();
   await sync.idle();
   try {
     await b.deleteMyData();
   } catch (e) {
-    sync.userChanged(user);
+    sync.userChanged(account.user);
     throw asAccountError(e);
   }
   clearPrefs();
   progress.clear();
   clearSeen();
   forgetCopied(user.id);
-  await signOut(false);
+  // Somebody else who signed in meanwhile stays signed in.
+  if (account.user?.id === user.id) await signOut(false);
 }

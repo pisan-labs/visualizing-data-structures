@@ -101,13 +101,16 @@ export interface Notice {
 export const notices = $state<Notice[]>([]);
 let nextNotice = 1;
 
+/** Five seconds, or for a text too long to read in that, about 15 characters a second. */
+const showFor = (text: string): number => (text.length > 160 ? text.length * 65 : 5000);
+
 export function notify(text: string, tone: Notice['tone'] = 'info'): void {
   const id = nextNotice++;
   notices.push({ id, text, tone });
   setTimeout(() => {
     const i = notices.findIndex((n) => n.id === id);
     if (i >= 0) notices.splice(i, 1);
-  }, 5000);
+  }, showFor(text));
 }
 
 export const reducedMotion = (): boolean =>

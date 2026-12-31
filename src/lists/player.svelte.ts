@@ -21,10 +21,17 @@ export async function openPlayList(id: string, fresh = false): Promise<PlayList>
   if (!account.enabled) throw new AccountError('off', LIST_MESSAGES.off);
   const known = opened.get(id);
   if (known && !fresh) return known;
+  // The reader the page shows, before anything is waited for. While it shows nobody (the sign-in is
+  // still being checked, or the page is an embed), whoever is signed in.
+  const reader = account.user?.id;
   const backend = await connect();
+  const own = reader === undefined ? backend : backend.forPerson(reader);
   const list =
     (await backend.readSharedLessonList(id)) ??
-    (await backend.readOwnPlayList(id).catch(() => null));
+    (await own.readOwnPlayList(id).catch((e: unknown) => {
+      if (asAccountError(e).kind === 'moved') throw e;
+      return null;
+    }));
   if (!list) {
     opened.delete(id);
     throw new AccountError('missing', LIST_MESSAGES.notAvailable);

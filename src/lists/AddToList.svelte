@@ -34,17 +34,20 @@
   async function add(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
+    // Whose lists these are: the props may be another account's after the first answer.
+    const mine = shelf;
+    const example = exampleId;
     try {
-      let target = shelf.lists.find((l) => l.id === choice);
+      let target = mine.lists.find((l) => l.id === choice);
       if (!target) {
         if (!newTitle.trim()) {
           notify('Give the new list a name first.', 'error');
           document.getElementById(`new-list-${exampleId}`)?.focus();
           return;
         }
-        target = await shelf.create(newTitle);
+        target = await mine.create(newTitle);
       }
-      await shelf.add(target.id, exampleId);
+      await mine.add(target.id, example);
       notify(`Added "${title}" to "${target.title || 'Untitled list'}".`);
       onclose();
     } catch (err) {

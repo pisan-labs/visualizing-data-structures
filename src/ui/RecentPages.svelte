@@ -4,6 +4,7 @@
   import { parseRecent, RECENT_KEY, timeAgo, type RecentPage } from '../progress/recent';
   import type { PreviewPoster } from '../render/preview';
   import { isLive } from '../viz/catalog';
+  import { copyKey, onCopyChanged } from './own-copy';
   import PreviewThumb from './PreviewThumb.svelte';
   import { vizHref } from './route';
 
@@ -15,7 +16,7 @@
   let { posters }: { posters: Record<string, PreviewPoster> } = $props();
 
   const load = () =>
-    parseRecent(readJson<unknown>(RECENT_KEY, [])).filter((r: RecentPage) => isLive(r.id));
+    parseRecent(readJson<unknown>(copyKey(RECENT_KEY), [])).filter((r: RecentPage) => isLive(r.id));
   let pages = $state(load());
   let time = $state(Date.now());
 
@@ -27,15 +28,18 @@
       time = Date.now();
     };
     addEventListener('pageshow', refresh);
+    // Somebody signed in or out: theirs, or nobody's.
+    const unfollow = onCopyChanged(refresh);
     const timer = setInterval(() => (time = Date.now()), 60_000);
     return () => {
       removeEventListener('pageshow', refresh);
+      unfollow();
       clearInterval(timer);
     };
   });
 
   function clear() {
-    writeJson(RECENT_KEY, []);
+    writeJson(copyKey(RECENT_KEY), []);
     pages = [];
     document.getElementById('main')?.focus({ preventScroll: true });
   }

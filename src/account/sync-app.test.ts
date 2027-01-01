@@ -5,7 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyProgress, setLesson } from '../progress/progress';
 import { latestRelease } from '../releases';
-import { applySeen, clearSeen, markSeen, noteFirstVisit, seen } from '../ui/new-since.svelte';
+import { applySeen, markSeen, noteFirstVisit, seen, showSeenOfCopy } from '../ui/new-since.svelte';
+import { holdCopyOf } from '../ui/own-copy';
 import { progress } from '../ui/progress.svelte';
 import { prefs, setPref } from '../ui/state.svelte';
 import { account, connect, useBackendForTests } from './account.svelte';
@@ -35,8 +36,10 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage());
   fake = createFakeBackend();
   useBackendForTests(fake);
-  clearSeen();
-  progress.clear();
+  // A page with an empty browser.
+  holdCopyOf(null);
+  showSeenOfCopy();
+  progress.showCopy();
 });
 afterEach(() => {
   sync.stop();
@@ -70,7 +73,8 @@ describe('preferences and progress in the app', () => {
     await sync.idle();
     expect(prefs.theme).toBe('dark');
     expect(prefs.detail).toBe(3);
-    expect(localStorage.getItem('stepwise:theme')).toBe('"dark"');
+    expect(localStorage.getItem('stepwise:copy:user-1:theme')).toBe('"dark"');
+    expect(localStorage.getItem('stepwise:theme')).toBeNull();
     expect(seen.last).toBe('2026-11-09-wave-8');
     expect(progress.current.pages.bst?.lessons.idea?.done).toBe(true);
     expect(sync.notifyNewPages).toBe(true);
@@ -87,7 +91,8 @@ describe('preferences and progress in the app', () => {
     expect(prefs.theme).toBe('auto');
     expect(prefs.detail).toBe(2);
     for (const key of ['theme', 'speed', 'detail', 'pref-times', 'progress', 'last-release'])
-      expect(localStorage.getItem(`stepwise:${key}`), key).toBeNull();
+      for (const copy of ['', 'copy:user-1:'])
+        expect(localStorage.getItem(`stepwise:${copy}${key}`), copy + key).toBeNull();
     expect(JSON.parse(localStorage.getItem('stepwise:account-copied')!)).toEqual({
       'user-9': ['k2'],
     });
@@ -108,7 +113,7 @@ describe('preferences and progress in the app', () => {
     fake.failWith = 'unreachable';
     await expect(deleteMyData()).rejects.toThrow(/Could not reach/);
     expect(account.user?.id).toBe(user.id);
-    expect(localStorage.getItem('stepwise:tab')).toBe('"practice"');
+    expect(localStorage.getItem('stepwise:copy:user-1:tab')).toBe('"practice"');
     fake.failWith = null;
     await sync.idle();
     expect(fake.server.preferences.has(user.id)).toBe(true);
@@ -126,7 +131,8 @@ describe('the last release seen', () => {
     await first;
     expect(seen.last).toBe('2026-11-08-wave-7');
 
-    clearSeen();
+    localStorage.removeItem('stepwise:last-release');
+    showSeenOfCopy();
     await noteFirstVisit(Promise.resolve());
     expect(seen.last).toBe(latestRelease().id);
     expect(localStorage.getItem('stepwise:last-release')).toBe(JSON.stringify(latestRelease().id));

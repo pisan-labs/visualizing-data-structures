@@ -1,5 +1,5 @@
 import { listeners } from '../engine/listeners';
-import { readJson, removeJson, writeJson } from '../engine/storage';
+import { readJson, writeJson } from '../engine/storage';
 import { isReleaseId, laterRelease, latestRelease } from '../releases';
 import { copyKey } from './own-copy';
 
@@ -40,13 +40,7 @@ export function applySeen(id: string | null): void {
   store(id);
 }
 
-/** Forget it here ("Delete my StepWise data"). */
-export function clearSeen(): void {
-  seen.last = null;
-  removeJson(copyKey(LAST_RELEASE_KEY));
-}
-
-/** The page holds another person's copy now (./own-copy.ts): show theirs. */
+/** The page holds another copy now (./own-copy.ts): show that one. */
 export function showSeenOfCopy(): void {
   seen.last = read();
 }

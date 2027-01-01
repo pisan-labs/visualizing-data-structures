@@ -15,10 +15,14 @@ const WAVES = ['2026-11-08-wave-7', '2026-11-09-wave-8'] as const;
 let host: FakeHost;
 let store: Map<string, string>;
 let blocked: boolean;
+/** What is stored can be written again; nothing new fits. */
+let full: boolean;
+/** How many new keys still fit when it is full. */
+let room: number;
 let pages: { sync: { stop(): void } }[];
 
 /** A page loaded now; `signedIn` as its start-up check answers. */
-async function openPage(signedIn?: string) {
+async function openPage(signedIn?: string, { noRefresh = false } = {}) {
   vi.resetModules();
   const heard: ((e: { key: string | null }) => void)[] = [];
   vi.stubGlobal('addEventListener', (type: string, f: (typeof heard)[number]) => {
@@ -30,11 +34,20 @@ async function openPage(signedIn?: string) {
   const state = await import('../ui/state.svelte');
   const { progress } = await import('../ui/progress.svelte');
   const since = await import('../ui/new-since.svelte');
+  const copy = await import('../ui/own-copy');
   let hears: (user: ReturnType<typeof person> | null) => void = () => {};
   accounts.useBackendForTests({
     ...createSupabaseBackend(
       { url: 'https://auth.example.test', anonKey: 'anon' },
-      { fetch: host.fetch, storage: host.storage, pauseMs: 1 },
+      {
+        fetch: (input, init) =>
+          noRefresh && String(input).includes('/token')
+            ? Promise.reject(new TypeError('Failed to fetch'))
+            : host.fetch(input, init),
+        storage: host.storage,
+        pauseMs: 1,
+        signOutWaitMs: 50,
+      },
     ),
     onUserChange: (listener) => {
       hears = listener;
@@ -53,6 +66,7 @@ async function openPage(signedIn?: string) {
     state,
     progress,
     since,
+    copy,
     sync,
     deleteMyData: syncing.deleteMyData,
     /** The page hears who is signed in. */
@@ -85,20 +99,36 @@ function account(id: string) {
     seen: row.last_release,
   };
 }
+/** Which items a copy has in the browser: nobody's (""), or a person's. */
+const copyKeys = (id: string) =>
+  ['theme', 'speed', 'pref-times', 'progress', 'last-release', 'recent'].filter((k) =>
+    store.has(`stepwise:${id && `copy:${id}:`}${k}`),
+  );
 const nothing = { prefs: {}, lessons: [], seen: null };
 const shown = (p: Page) => [p.state.prefs.theme, p.lessons(), p.since.seen.last];
 
 beforeEach(() => {
   store = new Map();
   blocked = false;
+  full = false;
+  room = 0;
   pages = [];
   const use = <T>(work: () => T): T => {
     if (blocked) throw new Error('SecurityError');
     return work();
   };
   vi.stubGlobal('localStorage', {
-    getItem: (k: string) => use(() => store.get(k) ?? null),
-    setItem: (k: string, v: string) => use(() => void store.set(k, String(v))),
+    // The session is in the same storage.
+    getItem: (k: string) =>
+      use(() => (k === SESSION_KEY ? host.storage.getItem(k) : (store.get(k) ?? null))),
+    setItem: (k: string, v: string) =>
+      use(() => {
+        if (full && !store.has(k) && room-- <= 0) {
+          room = 0;
+          throw new Error('QuotaExceededError');
+        }
+        store.set(k, String(v));
+      }),
     removeItem: (k: string) => use(() => void store.delete(k)),
   });
   host = createFakeHost();
@@ -160,8 +190,8 @@ describe('what Ann had just changed, when Bob is next', () => {
       async (p: Page) => {
         signIn(null);
         await p.hears(null);
-        // Signed out, the page still shows her copy.
-        expect(shown(p)).toEqual(['dark', ['ann'], WAVES[0]]);
+        // Signed out, the page shows nobody's copy.
+        expect(shown(p)).toEqual(['auto', [], null]);
         signIn(BOB);
         await p.hears(BOB);
       },
@@ -340,14 +370,15 @@ describe('a copy that is nobody’s', () => {
     return page;
   }
 
-  it('joins the first account that signs in, and no other', async () => {
+  it('joins the account that signs in, and no other', async () => {
     const page = await guest();
     signIn(ANN);
     await page.hears(ANN);
     expect(shown(page)).toEqual(['dark', ['guest'], null]);
     expect(account(ANN)).toMatchObject({ prefs: { theme: 'dark' }, lessons: ['guest'] });
-    // It stays in the keys it was in.
-    expect(store.get('stepwise:theme')).toBe('"dark"');
+    // It is hers now, and no longer nobody's.
+    expect(store.get(`stepwise:copy:${ANN}:theme`)).toBe('"dark"');
+    expect(copyKeys('')).toEqual([]);
     signIn(BOB);
     await page.hears(BOB);
     expect(account(BOB)).toEqual(nothing);
@@ -361,7 +392,7 @@ describe('a copy that is nobody’s', () => {
     expect(shown(page)).toEqual(['dark', ['guest'], null]);
   });
 
-  it('is the first account’s also for a page that never heard of them', async () => {
+  it('is that account’s also for a page that never heard of them', async () => {
     const old = await guest();
     signIn(ANN);
     await openPage(ANN);
@@ -371,9 +402,8 @@ describe('a copy that is nobody’s', () => {
     expect(account(BOB)).toEqual(nothing);
   });
 
-  it('a damaged note of whose it is counts as nobody’s', async () => {
-    store.set('stepwise:copy-last', '{"a":1}');
-    store.set('stepwise:copy-first', '7');
+  it('a damaged session counts as nobody’s', async () => {
+    host.storage.setItem(SESSION_KEY, '{"user":{"id":7}}');
     const page = await guest();
     signIn(BOB);
     await page.hears(BOB);
@@ -382,10 +412,6 @@ describe('a copy that is nobody’s', () => {
 });
 
 describe('deleting and signing out', () => {
-  const copyKeys = (prefix: string) =>
-    ['theme', 'speed', 'pref-times', 'progress', 'last-release'].filter((k) =>
-      store.has(`stepwise:${prefix}${k}`),
-    );
   const ALL = ['theme', 'speed', 'pref-times', 'progress', 'last-release'];
   const fill = (p: Page, slug: string) => {
     p.state.setPref('theme', 'dark');
@@ -394,7 +420,7 @@ describe('deleting and signing out', () => {
     p.since.markSeen(WAVES[0]);
   };
 
-  /** Both have a copy here: Ann's in the plain keys, Bob's beside it, and his page is open. */
+  /** Both have a copy here, and Bob's page is open. */
   async function both() {
     signIn(ANN);
     const anns = await openPage(ANN);
@@ -410,7 +436,7 @@ describe('deleting and signing out', () => {
   it('clears the copy of the person deleted, and only theirs', async () => {
     const page = await both();
     await page.deleteMyData(person(BOB));
-    expect([copyKeys(''), copyKeys(`copy:${BOB}:`)]).toEqual([ALL, []]);
+    expect([copyKeys(ANN), copyKeys(BOB)]).toEqual([ALL, []]);
     expect(shown(page)).toEqual(['auto', [], null]);
     expect(page.accounts.account.user).toBeNull();
     expect(account(ANN)).toMatchObject({ lessons: ['ann'] });
@@ -421,10 +447,10 @@ describe('deleting and signing out', () => {
   });
 
   it.each([
-    [ANN, BOB, '', `copy:${BOB}:`],
-    [BOB, ANN, `copy:${BOB}:`, ''],
+    [ANN, BOB],
+    [BOB, ANN],
   ])('the next person’s copy stays when they arrive during the delete (%s)', async (...who) => {
-    const [gone, next, goneKeys, nextKeys] = who;
+    const [gone, next] = who as [string, string];
     const page = await both();
     signIn(gone);
     await page.hears(gone);
@@ -437,7 +463,7 @@ describe('deleting and signing out', () => {
     };
     await page.deleteMyData(person(gone));
     await page.sync.idle();
-    expect([copyKeys(goneKeys), copyKeys(nextKeys)]).toEqual([[], ALL]);
+    expect([copyKeys(gone), copyKeys(next), copyKeys('')]).toEqual([[], ALL, []]);
     expect(page.lessons()).toEqual([next === ANN ? 'ann' : 'bob']);
     expect(page.accounts.account.user?.id).toBe(next);
     expect(account(gone)).toBeNull();
@@ -454,7 +480,7 @@ describe('deleting and signing out', () => {
     };
     await page.deleteMyData(person(BOB));
     expect(shown(page)).toEqual(['auto', [], null]);
-    expect(copyKeys(`copy:${BOB}:`)).toEqual([]);
+    expect(copyKeys(BOB)).toEqual([]);
   });
 
   it('a delete does not sign out somebody the page has not heard of, and shows them', async () => {
@@ -469,7 +495,7 @@ describe('deleting and signing out', () => {
     expect(host.storage.getItem(SESSION_KEY)).toContain(BOB);
     expect(page.accounts.account.user?.id).toBe(BOB);
     expect(page.lessons()).toEqual(['bob']);
-    expect(copyKeys('')).toEqual([]);
+    expect(copyKeys(ANN)).toEqual([]);
     expect(page.state.notices.map((n) => n.text)).toEqual([]);
   });
 
@@ -512,7 +538,7 @@ describe('deleting and signing out', () => {
     expect(host.storage.getItem(SESSION_KEY)).toBeNull();
     expect(page.accounts.account.user).toBeNull();
     expect(page.state.notices.map((n) => n.text)).toEqual([
-      'Signed out. The examples in your account are there when you sign in again.',
+      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
     ]);
   });
 
@@ -526,5 +552,351 @@ describe('deleting and signing out', () => {
     expect(page.state.notices.map((n) => n.text)).toEqual([
       expect.stringContaining('so the request was not sent'),
     ]);
+  });
+});
+
+describe('signed out after Ann', () => {
+  const NOT_JOINED =
+    'This browser has no room to store more, so what was done here before you signed in was not added to your settings and progress. What was stored is still in this browser, and shows when nobody is signed in.';
+  const visit = (id: string) => ({ id, title: id, code: null, step: 1, steps: 1, at: at(id) });
+  const at = (id: string) => `2026-12-31T10:00:0${id.length % 10}.000Z`;
+  const recentOf = (id: string) =>
+    (
+      JSON.parse(store.get(`stepwise:${id && `copy:${id}:`}recent`) ?? '[]') as { id: string }[]
+    ).map((r) => r.id);
+
+  /** Ann has settings, progress and recent pages; she has signed out, and Ben's work begins. */
+  async function annLeaves() {
+    signIn(ANN);
+    const page = await openPage(ANN);
+    page.state.setPref('theme', 'dark');
+    page.reads('ann');
+    page.since.markSeen(WAVES[0]);
+    store.set(`stepwise:copy:${ANN}:recent`, JSON.stringify([visit('bst'), visit('a')]));
+    await page.sync.flush();
+    await page.accounts.signOut();
+    return page;
+  }
+  const annsOwn = { prefs: { theme: 'dark' }, lessons: ['ann'], seen: WAVES[0] };
+
+  it.each([
+    ['in the same page', false],
+    ['in a page loaded again', true],
+  ])(
+    'what Ben does goes to Ben when he signs in, and Ann finds her own (%s)',
+    async (_w, again) => {
+      const first = await annLeaves();
+      expect(shown(first)).toEqual(['auto', [], null]);
+      const ben = again ? await openPage() : first;
+      expect(shown(ben)).toEqual(['auto', [], null]);
+      ben.state.setPref('speed', 2);
+      ben.reads('ben');
+      store.set('stepwise:recent', JSON.stringify([visit('heaps')]));
+      const later = again ? await openPage() : ben;
+      expect([later.state.prefs.speed, later.lessons()]).toEqual([2, ['ben']]);
+      signIn(BOB);
+      await later.hears(BOB);
+      expect(account(BOB)).toEqual({ prefs: { speed: 2 }, lessons: ['ben'], seen: null });
+      expect(later.lessons()).toEqual(['ben']);
+      expect(recentOf(BOB)).toEqual(['heaps']);
+      expect(copyKeys('')).toEqual([]);
+      await later.accounts.signOut();
+      signIn(ANN);
+      await later.hears(ANN);
+      expect(shown(later)).toEqual(['dark', ['ann'], WAVES[0]]);
+      expect(later.state.prefs.speed).toBe(1);
+      expect(account(ANN)).toEqual(annsOwn);
+      expect(recentOf(ANN)).toEqual(['bst', 'a']);
+    },
+  );
+
+  it('a reset empties nobody’s copy, and no account: not Ann’s, and not that of who is next', async () => {
+    const page = await annLeaves();
+    page.reads('ben');
+    page.progress.reset();
+    expect(page.lessons()).toEqual([]);
+    // A reset takes what was done up to that moment.
+    await new Promise((r) => setTimeout(r, 5));
+    page.reads('after');
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(page.lessons()).toEqual(['after', 'ann']);
+    expect(account(ANN)!.lessons).toEqual(['after', 'ann']);
+    // Hers does empty her account.
+    page.progress.reset();
+    await page.sync.flush();
+    expect(account(ANN)!.lessons).toEqual([]);
+  });
+
+  it('joins what was done here to what the person already had in this browser', async () => {
+    const page = await annLeaves();
+    page.state.setPref('speed', 2);
+    page.reads('guest');
+    page.since.markSeen(WAVES[1]);
+    // Chosen before times were kept: older than her choice.
+    store.set('stepwise:theme', '"contrast"');
+    store.set('stepwise:recent', JSON.stringify([visit('heaps'), visit('bst')]));
+    signIn(ANN);
+    const heard = page.hears(ANN);
+    // In the copy itself, before the account has answered.
+    expect(page.state.prefs.theme).toBe('dark');
+    await heard;
+    // The release seen stays hers: what came after it is still news to her.
+    expect(account(ANN)).toEqual({
+      prefs: { theme: 'dark', speed: 2 },
+      lessons: ['ann', 'guest'],
+      seen: WAVES[0],
+    });
+    expect(recentOf(ANN)).toEqual(['heaps', 'bst', 'a']);
+  });
+
+  it('from one person to another without a sign-out, nobody’s copy waits for the next', async () => {
+    signIn(ANN);
+    const page = await openPage(ANN);
+    page.reads('ann');
+    store.set('stepwise:theme', '"light"');
+    signIn(BOB);
+    await page.hears(BOB);
+    expect([page.state.prefs.theme, page.lessons()]).toEqual(['auto', []]);
+    expect(copyKeys('')).toEqual(['theme']);
+    await page.accounts.signOut();
+    expect(page.state.prefs.theme).toBe('light');
+    signIn(BOB);
+    await page.hears(BOB);
+    expect(account(BOB)!.prefs).toEqual({ theme: 'light' });
+  });
+
+  it('a signed-out page does not bring back what another tab gave to an account', async () => {
+    const page = await annLeaves();
+    page.reads('ben');
+    signIn(BOB);
+    await openPage(BOB);
+    page.stored('stepwise:progress');
+    expect(page.lessons()).toEqual([]);
+    page.reads('more');
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(account(ANN)!.lessons).toEqual(['ann', 'more']);
+  });
+
+  it('after a delete, what is done next is nobody’s and goes to who signs in', async () => {
+    const page = await annLeaves();
+    signIn(ANN);
+    await page.hears(ANN);
+    page.accounts.account.user = person(ANN);
+    await page.deleteMyData(person(ANN));
+    expect([copyKeys(ANN), copyKeys('')]).toEqual([[], []]);
+    page.reads('next');
+    signIn(BOB);
+    await page.hears(BOB);
+    expect(account(BOB)!.lessons).toEqual(['next']);
+  });
+
+  it('a part of the page that saves as the copy goes does not bring a deleted one back', async () => {
+    signIn(ANN);
+    const page = await openPage(ANN);
+    page.reads('ann');
+    page.copy.onCopyLeaving(() => store.set(`stepwise:${page.copy.copyKey('recent')}`, '[]'));
+    await page.deleteMyData(person(ANN));
+    expect(copyKeys(ANN)).toEqual([]);
+  });
+
+  it('the release a visitor saw joins somebody who has none here', async () => {
+    const page = await openPage();
+    page.since.markSeen(WAVES[1]);
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(account(ANN)!.seen).toBe(WAVES[1]);
+  });
+
+  it('a page that starts with the copy of a session that is over goes to nobody’s', async () => {
+    await annLeaves();
+    signIn(ANN);
+    const page = await openPage();
+    expect(shown(page)).toEqual(['dark', ['ann'], WAVES[0]]);
+    page.sync.userChanged(null);
+    expect(shown(page)).toEqual(['auto', [], null]);
+  });
+
+  it.each([
+    ['progress', (p: Page) => p.reads('guest')],
+    ['theme', (p: Page) => p.state.setPref('theme', 'light')],
+    ['recent', () => void store.set('stepwise:recent', JSON.stringify([visit('heaps')]))],
+  ])('full storage, with only %s to add: nothing is added', async (key, work) => {
+    const page = await openPage();
+    work(page);
+    full = true;
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(page.state.notices.map((n) => n.text)).toEqual([NOT_JOINED]);
+    expect([copyKeys('').includes(key), copyKeys(ANN)]).toEqual([true, []]);
+  });
+
+  it('storage that fills up halfway: what did fit is taken out again', async () => {
+    const page = await openPage();
+    page.state.setPref('theme', 'light');
+    page.reads('guest');
+    full = true;
+    room = 2;
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(room).toBe(0);
+    expect([copyKeys(''), copyKeys(ANN)]).toEqual([['theme', 'pref-times', 'progress'], []]);
+  });
+
+  it('what one person’s page could not store does not stop the next from having theirs', async () => {
+    signIn(ANN);
+    const page = await openPage(ANN);
+    full = true;
+    page.reads('ann');
+    page.stored(`stepwise:copy:${ANN}:progress`);
+    // Another tab's news does not take away what only this page knows.
+    expect(page.lessons()).toEqual(['ann']);
+    await page.accounts.signOut();
+    full = false;
+    page.state.setPref('theme', 'light');
+    signIn(BOB);
+    await page.hears(BOB);
+    expect(account(BOB)).toEqual({ prefs: { theme: 'light' }, lessons: [], seen: null });
+    expect(copyKeys('')).toEqual([]);
+  });
+
+  it('a browser from before the copies: its data joins who signs in, whoever was signed in', async () => {
+    const old = {
+      theme: '"dark"',
+      'pref-times': '{"theme":"2026-11-10T09:00:00.000Z"}',
+      progress: JSON.stringify(setLesson(emptyProgress(), 'bst', 'old', true, at('x'))),
+      recent: JSON.stringify([visit('bst')]),
+    };
+    for (const [k, v] of Object.entries(old)) store.set(`stepwise:${k}`, v);
+    signIn(ANN);
+    // Shown from the start, also before her session is checked.
+    const page = await openPage();
+    expect(shown(page)).toEqual(['dark', ['old'], null]);
+    await page.hears(ANN);
+    expect(shown(page)).toEqual(['dark', ['old'], null]);
+    expect(account(ANN)).toEqual({ prefs: { theme: 'dark' }, lessons: ['old'], seen: null });
+    expect(recentOf(ANN)).toEqual(['bst']);
+    signIn(BOB);
+    await page.hears(BOB);
+    expect(account(BOB)).toEqual(nothing);
+  });
+
+  it('full storage: nobody’s work is not added, stays where it is, and the page says so', async () => {
+    const guest = await openPage();
+    guest.state.setPref('theme', 'dark');
+    guest.reads('guest');
+    full = true;
+    signIn(ANN);
+    await guest.hears(ANN);
+    expect(shown(guest)).toEqual(['auto', [], null]);
+    expect(account(ANN)).toEqual(nothing);
+    expect(guest.state.notices.map((n) => n.text)).toEqual([NOT_JOINED]);
+    expect([copyKeys(''), copyKeys(ANN)]).toEqual([['theme', 'pref-times', 'progress'], []]);
+    // What Ann does is hers all the same, though this browser cannot store it.
+    guest.state.setPref('speed', 2);
+    guest.reads('ann');
+    await guest.sync.flush();
+    expect(account(ANN)).toMatchObject({ prefs: { speed: 2 }, lessons: ['ann'] });
+    // The next page, as Bob, in the same full browser: nothing of Ann's.
+    guest.sync.stop();
+    signIn(BOB);
+    const bobs = await openPage(BOB);
+    expect(shown(bobs)).toEqual(['auto', [], null]);
+    expect(account(BOB)).toEqual(nothing);
+    // Signed out, what was stored shows; with room again, it joins who signs in.
+    await bobs.accounts.signOut();
+    expect(shown(bobs)).toEqual(['dark', ['guest'], null]);
+    full = false;
+    signIn(BOB);
+    await bobs.hears(BOB);
+    expect(account(BOB)).toMatchObject({ prefs: { theme: 'dark' }, lessons: ['guest'] });
+  });
+
+  it('full storage leaves the copy a person already has as it was', async () => {
+    const page = await annLeaves();
+    page.state.setPref('theme', 'light');
+    page.reads('guest');
+    page.state.setPref('speed', 2);
+    const before = [...store];
+    // Rewriting what is there works, a new key does not: theme goes in and speed does not.
+    full = true;
+    signIn(ANN);
+    await page.hears(ANN);
+    expect([...store].sort()).toEqual(before.sort());
+    expect(shown(page)).toEqual(['dark', ['ann'], WAVES[0]]);
+    expect(account(ANN)).toEqual(annsOwn);
+  });
+
+  it('only what the page could not store is taken from what it shows', async () => {
+    const page = await openPage();
+    page.reads('stored');
+    full = true;
+    store.delete('stepwise:progress');
+    page.reads('shown-only');
+    page.state.setPref('detail', 3);
+    full = false;
+    signIn(ANN);
+    await page.hears(ANN);
+    expect(account(ANN)).toMatchObject({ prefs: { detail: 3 }, lessons: ['shown-only', 'stored'] });
+  });
+
+  it('tells the page’s parts before and after the copy changes', async () => {
+    const page = await annLeaves();
+    const told: string[] = [];
+    page.copy.onCopyLeaving(() => told.push(`leaving ${page.copy.copyKey('recent')}`));
+    page.copy.onCopyChanged(() => told.push(`now ${page.copy.copyKey('recent')}`));
+    signIn(ANN);
+    await page.hears(ANN);
+    page.sync.userChanged(person(ANN));
+    expect(told).toEqual(['leaving recent', `now copy:${ANN}:recent`]);
+  });
+
+  it('a sign-out the page only hears of is said, once, and not after one pressed here', async () => {
+    const page = await annLeaves();
+    expect(page.state.notices).toHaveLength(1);
+    signIn(ANN);
+    await page.hears(ANN);
+    const pressed = page.accounts.signOut();
+    void page.hears(null);
+    await pressed;
+    expect(page.state.notices).toHaveLength(2);
+    page.state.notices.pop();
+    await page.hears(null);
+    expect(page.state.notices).toHaveLength(1);
+    signIn(ANN);
+    await page.hears(ANN);
+    signIn(null);
+    await page.hears(null);
+    expect(page.state.notices.at(-1)!.text).toBe(
+      'You are signed out here. Your settings and progress do not show while you are signed out; they come back when you sign in again.',
+    );
+    expect(page.state.notices).toHaveLength(2);
+  });
+});
+
+describe('Sign out with a token that has run out and no network', () => {
+  async function offline() {
+    signIn(ANN);
+    const page = await openPage(ANN, { noRefresh: true });
+    host.otherTab(sessionOf(ANN, -10));
+    return page;
+  }
+
+  it('ends the session here, without waiting for the network', async () => {
+    const page = await offline();
+    const start = Date.now();
+    await page.accounts.signOut();
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(host.storage.getItem(SESSION_KEY)).toBeNull();
+    expect(page.accounts.account.user).toBeNull();
+  });
+
+  it('leaves somebody else’s session alone', async () => {
+    const page = await offline();
+    host.otherTab(sessionOf(BOB, -10));
+    await page.accounts.signOut();
+    expect(host.storage.getItem(SESSION_KEY)).toContain(BOB);
+    expect(page.accounts.account.user?.id).toBe(BOB);
   });
 });

@@ -114,14 +114,17 @@ export function listError(raw: unknown): AccountError | null {
   return null;
 }
 
+/** Whether a request that failed this way may have been carried out all the same. */
+export const noAnswer = (problem: AccountError): boolean =>
+  problem.kind === 'unreachable' || problem.kind === 'other';
+
 /**
  * "Make the list and add" made the list, and then adding failed. Without an answer to the second
  * request the example may be in the list all the same, so only a plain refusal says it is empty.
  */
 export function madeButNotAdded(list: { title: string }, problem: AccountError): string {
-  const unsure = problem.kind === 'unreachable' || problem.kind === 'other';
   return `The list "${list.title}" was made, ${
-    unsure ? 'but the example may not be in it' : 'and it is empty'
+    noAnswer(problem) ? 'but the example may not be in it' : 'and it is empty'
   }. ${problem.message}`;
 }
 

@@ -1,5 +1,5 @@
 import { listeners } from '../engine/listeners';
-import { readJson, removeJson, writeJson } from '../engine/storage';
+import { readJson, writeJson } from '../engine/storage';
 import type { Level } from '../engine/types';
 import { now } from '../progress/progress';
 import { copyKey } from './own-copy';
@@ -36,6 +36,22 @@ const PREF_KEYS = Object.keys(DEFAULTS) as PrefKey[];
 // When the reader set each preference, so that a signed-in reader's copies (this browser and
 // the account, src/account/sync.svelte.ts) can keep the later choice per preference.
 const TIMES = 'pref-times';
+
+/**
+ * Choices the browser would not store (its storage is full or blocked), kept for as long as the
+ * page is open, so that a signed-in reader's account still gets them.
+ */
+let unstored: Partial<Record<PrefKey, { value: unknown; at: string }>> = {};
+
+function storePref(key: PrefKey, value: unknown, at: string): void {
+  const stored = writeJson(copyKey(key), value);
+  if (writeJson(copyKey(TIMES), { ...readTimes(), [key]: at }) && stored) delete unstored[key];
+  else unstored[key] = { value, at };
+}
+
+/** Whether every preference is stored in the copy this page holds. */
+export const prefsAreStored = (): boolean => Object.keys(unstored).length === 0;
+
 const readTimes = (): Record<string, unknown> => {
   const t = readJson<unknown>(copyKey(TIMES), {});
   return t && typeof t === 'object' && !Array.isArray(t) ? (t as Record<string, unknown>) : {};
@@ -52,8 +68,7 @@ export const onPrefsApplied = applied.add;
 
 export function setPref<K extends PrefKey>(key: K, value: (typeof prefs)[K]): void {
   prefs[key] = value;
-  writeJson(copyKey(key), value);
-  writeJson(copyKey(TIMES), { ...readTimes(), [key]: now() });
+  storePref(key, value, now());
   changes.emit();
 }
 
@@ -66,6 +81,11 @@ export function storedPrefs(): Partial<Record<PrefKey, { value: unknown; at: str
   const times = readTimes();
   const out: Partial<Record<PrefKey, { value: unknown; at: string | null }>> = {};
   for (const key of PREF_KEYS) {
+    const kept = unstored[key];
+    if (kept) {
+      out[key] = kept;
+      continue;
+    }
     const value = readJson<unknown>(copyKey(key), undefined);
     if (value === undefined) continue;
     const at = times[key];
@@ -74,42 +94,27 @@ export function storedPrefs(): Partial<Record<PrefKey, { value: unknown; at: str
   return out;
 }
 
-/** Take preferences from the account: shown at once and stored here with their times. */
+/** Take preferences from the account, or from nobody's copy: shown at once and stored here with their times. */
 export function applyPrefs(given: Partial<Record<PrefKey, { value: unknown; at: string }>>): void {
-  const times = readTimes();
   for (const key of PREF_KEYS) {
     const p = given[key];
     if (!p) continue;
     (prefs as Record<PrefKey, unknown>)[key] = p.value;
-    writeJson(copyKey(key), p.value);
-    times[key] = p.at;
+    storePref(key, p.value, p.at);
   }
-  writeJson(copyKey(TIMES), times);
-  applied.emit();
-}
-
-/** Forget the preferences stored here ("Delete my StepWise data"): back to the defaults. */
-export function clearPrefs(): void {
-  for (const key of PREF_KEYS) {
-    (prefs as Record<PrefKey, unknown>)[key] = DEFAULTS[key];
-    removeJson(copyKey(key));
-  }
-  removeJson(copyKey(TIMES));
   applied.emit();
 }
 
 /**
- * The page holds another person's copy now (./own-copy.ts): show theirs. The tab open on the page
+ * The page holds another copy now (./own-copy.ts): show that one. The tab open on the page
  * stays open unless they have chosen one; it is not stored as their choice.
  */
 export function showPrefsOfCopy(): void {
+  unstored = {};
   const tab = readJson<Tab>(copyKey('tab'), prefs.tab);
   Object.assign(prefs, readPrefs(), { tab });
   applied.emit();
 }
-
-/** The keys a copy keeps its preferences under. */
-export const PREF_STORAGE_KEYS: readonly string[] = [...PREF_KEYS, TIMES];
 
 export interface Notice {
   id: number;

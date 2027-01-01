@@ -28,6 +28,8 @@ import { personClients, problemWith, type Person } from './person-client';
 
 /** A request that gets no answer in this long counts as unreachable. */
 const TIMEOUT_MS = 15_000;
+/** How long a sign-out waits for the token to be refreshed. */
+const SIGN_OUT_WAIT_MS = 4000;
 
 const COLUMNS = 'id, viz, title, notes, example, shared, created_at, updated_at';
 
@@ -96,6 +98,8 @@ function fetchWithTimeout(base: typeof fetch): typeof fetch {
 export interface SupabaseOptions {
   /** For tests: the pause between two looks for a person's session (./person-client.ts). */
   pauseMs?: number;
+  /** For tests: how long a sign-out waits for a token that has run out. */
+  signOutWaitMs?: number;
   /** For tests: answer requests without a network. */
   fetch?: typeof fetch;
   /** For tests: keep the session somewhere other than localStorage. */
@@ -157,6 +161,17 @@ export function createSupabaseBackend(
         },
         () => {},
       );
+  }
+
+  const sessionStore = () => options.storage ?? localStorage;
+  /** The session as stored, its token perhaps run out. */
+  function storedSession(): Session | null {
+    try {
+      const session = JSON.parse(sessionStore().getItem(SESSION_KEY) ?? 'null') as Session | null;
+      return session?.user ? session : null;
+    } catch {
+      return null;
+    }
   }
 
   const sessionUser = (session: Session | null): AccountUser | null => toUser(session?.user);
@@ -232,12 +247,22 @@ export function createSupabaseBackend(
     signOut: (personId) =>
       guard(async () => {
         // Whoever is stored is who would be signed out: make sure it is the one who asked.
-        const { session } = (await client.auth.getSession()).data;
+        // A token that has run out is refreshed first, which takes 25 seconds to fail with no
+        // network: wait a little, then go by what is stored.
+        const look = await Promise.race([
+          client.auth.getSession(),
+          new Promise<null>((r) => setTimeout(r, options.signOutWaitMs ?? SIGN_OUT_WAIT_MS, null)),
+        ]);
+        const answered = look !== null && !look.error;
+        const session = answered ? look.data.session : storedSession();
         const problem = session && personId ? problemWith(session, personId) : null;
         if (problem) {
           if (session!.user.id === personId) throw new AccountError(problem);
           return sessionUser(session);
         }
+        // supabase-js keeps a session it cannot refresh, also on signing out. Take it away first;
+        // it then has no token to tell the server with, and ends the session here.
+        if (!answered && session) sessionStore().removeItem(SESSION_KEY);
         // Only this site in this browser: a global sign-out would end every HintWise app's
         // session. supabase-js forgets the session here even when the server cannot be told.
         await client.auth.signOut({ scope: 'local' });

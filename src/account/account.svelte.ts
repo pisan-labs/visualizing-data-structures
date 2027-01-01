@@ -82,6 +82,11 @@ let markChecked: () => void = () => {};
  */
 export const startupChecked: Promise<void> = new Promise((resolve) => (markChecked = resolve));
 
+/** True while this page signs somebody out. */
+let signingOut = false;
+const SIGNED_OUT =
+  'You are signed out here. Your settings and progress do not show while you are signed out; they come back when you sign in again.';
+
 type Factory = () => Promise<AccountBackend>;
 
 const supabase: Factory = async () => {
@@ -102,7 +107,12 @@ export function connect(): Promise<AccountBackend> {
   if (!account.enabled) return Promise.reject(new AccountError('off'));
   backend ??= factory().then(
     (b) => {
-      b.onUserChange((user) => setUser(user));
+      b.onUserChange((user) => {
+        // Another tab signed them out, or the session ended: their settings and progress go from
+        // view, so say why. "Sign out" and a delete here have words of their own.
+        if (!user && account.user && !signingOut) notify(SIGNED_OUT);
+        setUser(user);
+      });
       return b;
     },
     (e: unknown) => {
@@ -178,7 +188,10 @@ export function startAccounts(): void {
 async function refresh(): Promise<void> {
   account.checking = true;
   try {
-    setUser(await (await connect()).currentUser());
+    const user = await (await connect()).currentUser();
+    setUser(user);
+    // There was a session, and it is over.
+    if (!user && !hasStoredSession()) notify(SIGNED_OUT);
   } catch (e) {
     notify(asAccountError(e).message, 'error');
   } finally {
@@ -337,6 +350,7 @@ export async function signOut(say = true): Promise<void> {
   // Who pressed: the page may hear of somebody else while it waits.
   const leaving = account.user;
   let staying: AccountUser | null = null;
+  signingOut = true;
   try {
     staying = await (await connect()).signOut(leaving?.id);
   } catch (e) {
@@ -344,13 +358,17 @@ export async function signOut(say = true): Promise<void> {
     return;
   } finally {
     setUser(staying);
+    signingOut = false;
   }
   if (!say) return;
   if (staying && leaving)
     notify(
       `${nameOf(leaving)} was no longer signed in here: ${nameOf(staying)} has signed in since, and stays signed in.`,
     );
-  else notify('Signed out. The examples in your account are there when you sign in again.');
+  else
+    notify(
+      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
+    );
 }
 
 /** The example a #saved=<id> link names. Throws AccountError with a message for the reader. */

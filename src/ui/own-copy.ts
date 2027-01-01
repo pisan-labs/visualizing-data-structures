@@ -1,58 +1,95 @@
 /**
- * Whose settings, progress and last release seen this page holds. A browser that several people
- * use keeps one copy for each of them, so nobody's choices or progress join another person's
- * account (src/account/sync.svelte.ts writes the copy held here to the account signed in).
+ * Whose settings, progress, last release seen and last pages opened this page holds. A browser
+ * that several people use keeps one copy for each of them, and one that is nobody's, so nobody's
+ * choices or progress join another person's account (src/account/sync.svelte.ts writes the copy
+ * held here to the account signed in, and joins nobody's copy to whoever signs in next).
  *
- * - The plain keys ("theme", "progress") are the first copy. It belongs to nobody until somebody
- *   signs in; then it is theirs, with what was in it, and it stays theirs.
- * - Everyone after them has keys of their own ("copy:<account id>:theme"), empty at first, so they
- *   start from what their account holds.
+ * - The plain keys ("theme", "progress") are nobody's: what is done while nobody is signed in.
+ * - Each person who signs in has keys of their own ("copy:<account id>:theme").
  *
- * Nothing is ever moved from one copy to another, and each page writes only to the copy it holds.
- * So a page that still shows Ann writes to Ann's copy, whatever another tab has done since, and a
- * change of hers that had not reached her account is there when she signs in again. Signing out
- * leaves the copy on show, as it always has: what is done signed out after that goes into it.
+ * Each page writes only to the copy it holds. So a page that still shows Ann writes to Ann's copy,
+ * whatever another tab has done since, and a change of hers that had not reached her account is
+ * there when she signs in again. When she signs out the page holds nobody's copy, and nothing done
+ * after that is hers.
  */
+import { SESSION_KEY } from '../account/config';
+import { listeners } from '../engine/listeners';
 import { readJson, removeJson, writeJson } from '../engine/storage';
 
-/** The account the plain keys belong to. */
-const FIRST = 'copy-first';
-/** The account whose copy was on show last: the one a page that is starting shows. */
-const LAST = 'copy-last';
+/** The keys of one copy. Anything else in storage belongs to the browser, whoever uses it. */
+export const COPY_KEYS = [
+  'theme',
+  'speed',
+  'detail',
+  'tab',
+  'codeView',
+  'pref-times',
+  'progress',
+  'last-release',
+  'recent',
+] as const;
 
-const readId = (key: string): string | null => {
-  const id = readJson<unknown>(key, null);
-  return typeof id === 'string' ? id : null;
-};
+/** The start of the keys of this person's copy, or (null) of nobody's. */
+const prefixOf = (id: string | null): string => (id === null ? '' : `copy:${id}:`);
 
-/** The start of the keys of this person's copy. */
-const prefixOf = (id: string, first: string | null): string => (id === first ? '' : `copy:${id}:`);
+const readRaw = (id: string | null) =>
+  COPY_KEYS.map((key) => [prefixOf(id) + key, readJson<unknown>(prefixOf(id) + key, undefined)]);
 
-/** Whose copy this page holds; null for one that is nobody's yet. */
-let holder = readId(LAST);
-let prefix = holder === null ? '' : prefixOf(holder, readId(FIRST));
-
-/** The storage key of this item in the copy this page holds. */
-export const copyKey = (key: string): string => prefix + key;
-
-export const holdsCopyOf = (id: string): boolean => holder === id;
+/** Whether this browser keeps anything in this person's copy (null: nobody's). */
+export const copyHasAnything = (id: string | null): boolean =>
+  readRaw(id).some(([, value]) => value !== undefined);
 
 /**
- * This person is signed in: hold their copy from here on. True when that is another copy than
- * before, and then what the page shows has to be read again.
+ * Whom a page that is starting shows: the person whose session is stored, or nobody. Somebody
+ * without a copy here yet is not shown one until their sign-in is checked: what nobody's copy
+ * holds then joins theirs (and a browser from before there were copies keeps its data there).
  */
-export function holdCopyOf(id: string): boolean {
-  // Where storage is blocked, the page itself knows whose the first copy is.
-  const first = readId(FIRST) ?? (prefix === '' ? holder : null) ?? id;
-  writeJson(FIRST, first);
-  writeJson(LAST, id);
-  const before = prefix;
-  holder = id;
-  prefix = prefixOf(id, first);
-  return prefix !== before;
+function firstHolder(): string | null {
+  try {
+    const session = JSON.parse(localStorage.getItem(SESSION_KEY)!) as {
+      user?: { id?: unknown };
+    } | null;
+    const id = session?.user?.id;
+    return typeof id === 'string' && copyHasAnything(id) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
-/** Remove these items from this person's copy, when this page holds somebody else's. */
-export function removeFromCopyOf(id: string, keys: readonly string[]): void {
-  for (const key of keys) removeJson(prefixOf(id, readId(FIRST)) + key);
+/** Whose copy this page holds; null for nobody's. */
+let holder = firstHolder();
+
+/** The storage key of this item in the copy this page holds. */
+export const copyKey = (key: (typeof COPY_KEYS)[number]): string => prefixOf(holder) + key;
+
+export const holdsCopyOf = (id: string | null): boolean => holder === id;
+
+/** Hold this person's copy, or (null) nobody's. What the page shows then has to be read again. */
+export function holdCopyOf(id: string | null): void {
+  holder = id;
 }
+
+/** Forget this person's copy (null: nobody's) in this browser. */
+export function removeCopyOf(id: string | null): void {
+  for (const key of COPY_KEYS) removeJson(prefixOf(id) + key);
+}
+
+/** This person's copy as it is now; the function returned puts it back. */
+export function keepCopyOf(id: string): () => void {
+  const before = readRaw(id);
+  return () => {
+    for (const [key, value] of before as [string, unknown][])
+      if (value === undefined) removeJson(key);
+      else writeJson(key, value);
+  };
+}
+
+const leaving = listeners();
+const changed = listeners();
+/** Called just before the page holds another copy: the last moment to write to this one. */
+export const onCopyLeaving = leaving.add;
+/** Called once the page holds, and shows, another copy. */
+export const onCopyChanged = changed.add;
+/** For src/account/sync.svelte.ts, which changes the copy. */
+export const tellCopyLeaving = leaving.emit;
+export const tellCopyChanged = changed.emit;

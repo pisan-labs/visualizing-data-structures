@@ -369,9 +369,15 @@
         <p id="notify-note" class="muted small">You can turn this off here at any time.</p>
       </div>
       <div class="actions">
-        <button class="btn small" onclick={() => signOut()}>Sign out</button>
+        <button class="btn small" onclick={() => signOut()} aria-describedby="signout-note"
+          >Sign out</button
+        >
         <button class="btn small danger" onclick={askDelete}>Delete my StepWise data</button>
       </div>
+      <p id="signout-note" class="muted small">
+        While you are signed out, your settings and progress do not show here. They come back when
+        you sign in again.
+      </p>
     </div>
   </details>
 {:else}
@@ -394,6 +400,10 @@
         <button class="btn small" onclick={close}>Close</button>
       </div>
       <p>Keep your examples, settings and progress in an account and use them on any computer.</p>
+      <p class="small">
+        The settings and progress made here while nobody is signed in are added to the account you
+        sign in to.
+      </p>
 
       <!-- Google's branding guidelines: Google's own G, its colours and type, a pill shape. Both
            Gs are in the page and the theme shows one (no shared ids). -->
@@ -554,9 +564,9 @@
         <li>your lesson lists.</li>
       </ul>
       <p>
-        It also clears this browser's copy of your settings and progress, and signs you out here.
-        Examples saved in this browser only are kept. Sign out on your other computers first, or
-        they save their copy again.
+        It also clears this browser's copy of your settings and progress and the list of pages you
+        opened last, and signs you out here. Examples saved in this browser only are kept. Sign out
+        on your other computers first, or they save their copy again.
       </p>
       <p>
         Your account itself is shared with other HintWise apps and is not deleted here. Deleting it

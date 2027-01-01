@@ -257,8 +257,8 @@ test('settings and progress stay with the reader they were made by, in both tabs
   // A change in the first tab is still the first reader's, and is not sent.
   const keys = () =>
     page.evaluate(
-      (id) => ['', `copy:${id}:`].map((c) => localStorage.getItem(`stepwise:${c}theme`)),
-      OTHER.id,
+      (ids) => ids.map((id) => localStorage.getItem(`stepwise:copy:${id}:theme`)),
+      [USER.id, OTHER.id],
     );
   await theme(page).selectOption('contrast');
   expect(await keys()).toEqual(['"contrast"', '"light"']);
@@ -323,4 +323,198 @@ test('Sign out leaves a reader the page had not heard of signed in, and shows th
   ).toBeVisible();
   await shows(page, OTHER.email);
   expect(mock.calls.filter((c) => c.url.pathname === '/auth/v1/logout')).toEqual([]);
+});
+
+test('signed out, the page is nobody’s: what is done there goes to who signs in next', async ({
+  page,
+}) => {
+  const mock = await mockSupabase(page);
+  const theme = header(page).getByRole('combobox', { name: 'Theme' });
+  const recent = page.getByRole('region', { name: 'Pick up where you left off' });
+  const progress = page.getByRole('region', { name: 'Your progress' });
+  const lesson = page.locator('.learn .lesson').getByRole('checkbox').first();
+  // The first reader reads a lesson, chooses a theme, and signs out on the home page.
+  await page.goto('/bst/');
+  await menu(page).click();
+  await shows(page, USER.email);
+  await theme.selectOption('dark');
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await lesson.check();
+  await page.goto('/');
+  await expect(progress).toBeVisible();
+  await expect(recent.locator('.title')).toHaveText(['Binary search tree']);
+  await menu(page).click();
+  await expect(header(page).locator('.menu')).toContainText(
+    'While you are signed out, your settings and progress do not show here. They come back when you sign in again.',
+  );
+  await header(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(
+    page.getByText(
+      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
+    ),
+  ).toBeVisible();
+  await expect(theme).toHaveValue('auto');
+  await expect(progress).toHaveCount(0);
+  await expect(recent).toHaveCount(0);
+
+  // Somebody else studies before signing in; it is still there after a reload.
+  await page.goto('/avl/');
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await expect(lesson).not.toBeChecked();
+  await lesson.check();
+  await theme.selectOption('light');
+  await page.goto('/');
+  await page.reload();
+  await expect(theme).toHaveValue('light');
+  await expect(recent.locator('.title')).toHaveText(['AVL tree']);
+  await header(page).getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('dialog', { name: 'Sign in' })).toContainText(
+    'The settings and progress made here while nobody is signed in are added to the account you sign in to.',
+  );
+  await page.keyboard.press('Escape');
+
+  // They sign in: theirs, and not the first reader's.
+  const arrives = (session: unknown) =>
+    page.evaluate((s) => {
+      localStorage.setItem('stepwise:auth', JSON.stringify(s));
+      new BroadcastChannel('stepwise:auth').postMessage({ event: 'SIGNED_IN', session: s });
+    }, session);
+  await arrives(OTHER_SESSION);
+  await expect
+    .poll(() => Object.keys((mock.otherPreferences?.progress as { pages: object })?.pages ?? {}))
+    .toEqual(['avl']);
+  expect(mock.otherPreferences?.prefs).toMatchObject({ theme: { value: 'light' } });
+  await expect(recent.locator('.title')).toHaveText(['AVL tree']);
+
+  // And the first reader finds their own.
+  await menu(page).click();
+  await header(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(progress).toHaveCount(0);
+  await arrives(SESSION);
+  await expect(theme).toHaveValue('dark');
+  await expect(recent.locator('.title')).toHaveText(['Binary search tree']);
+  await expect.poll(() => mock.preferences?.prefs).toMatchObject({ theme: { value: 'dark' } });
+  expect(Object.keys((mock.preferences!.progress as { pages: object }).pages)).toEqual(['bst']);
+});
+
+test('a page left open at a sign-out is not in the next visitor’s recent pages', async ({
+  page,
+}) => {
+  await mockSupabase(page);
+  await page.goto('/bst/');
+  await menu(page).click();
+  await shows(page, USER.email);
+  await page.getByRole('button', { name: 'Step back' }).click();
+  await header(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(header(page).getByRole('button', { name: 'Sign in' })).toBeVisible();
+  const recents = () =>
+    page.evaluate(
+      (id) =>
+        ['', `copy:${id}:`].map((c) =>
+          (JSON.parse(localStorage.getItem(`stepwise:${c}recent`) ?? '[]') as { id: string }[]).map(
+            (r) => r.id,
+          ),
+        ),
+      USER.id,
+    );
+  await page.goto('/');
+  expect(await recents()).toEqual([[], ['bst']]);
+
+  // Worked on after the sign-out, it is.
+  await page.goto('/bst/');
+  await expect(page.getByRole('button', { name: 'Step back' })).toBeVisible();
+  await page.goto('/');
+  expect(await recents()).toEqual([['bst'], ['bst']]);
+});
+
+test('a session that is over as the page starts shows nobody’s copy, and says why', async ({
+  page,
+}) => {
+  await mockSupabase(page);
+  await page.addInitScript((id) => {
+    localStorage.setItem(`stepwise:copy:${id}:theme`, '"dark"');
+  }, USER.id);
+  await page.route(`${HOST}/auth/v1/user`, (route) =>
+    route.fulfill({
+      status: 403,
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      json: { code: 403, error_code: 'session_not_found', msg: 'Session not found' },
+    }),
+  );
+  await page.goto('/');
+  await expect(page.getByText('You are signed out here.')).toHaveCount(1);
+  await expect(header(page).getByRole('combobox', { name: 'Theme' })).toHaveValue('auto');
+  await expect(header(page).getByRole('button', { name: 'Sign in' })).toBeVisible();
+});
+
+test('a session that could not be renewed as the page starts shows nobody’s copy, and says why', async ({
+  page,
+}) => {
+  await mockSupabase(page);
+  await page.addInitScript(
+    ([id, session]) => {
+      localStorage.setItem(`stepwise:copy:${id}:theme`, '"dark"');
+      localStorage.setItem('stepwise:auth', JSON.stringify(session));
+    },
+    [USER.id, { ...SESSION, expires_at: 1_700_000_000 }] as const,
+  );
+  await page.route(`${HOST}/auth/v1/token*`, (route) =>
+    route.fulfill({
+      status: 400,
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      json: { code: 400, error_code: 'refresh_token_not_found', msg: 'Not found' },
+    }),
+  );
+  await page.goto('/');
+  await expect(page.getByText('You are signed out here.')).toHaveCount(1);
+  await expect(header(page).getByRole('combobox', { name: 'Theme' })).toHaveValue('auto');
+});
+
+test('a signed-in reader’s recent pages are their own list, which Clear empties', async ({
+  page,
+}) => {
+  await mockSupabase(page);
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('stepwise:recent'))
+      localStorage.setItem('stepwise:recent', JSON.stringify([]));
+  });
+  for (const id of ['bst', 'avl']) {
+    await page.goto(`/${id}/`);
+    await menu(page).click();
+    await shows(page, USER.email);
+    await expect(page.getByRole('button', { name: 'Step back' })).toBeVisible();
+  }
+  await page.goto('/');
+  const titles = page.getByRole('region', { name: 'Pick up where you left off' }).locator('.title');
+  await expect(titles).toHaveText(['AVL tree', 'Binary search tree']);
+  await page.getByRole('button', { name: 'Clear recent pages' }).click();
+  await expect(titles).toHaveCount(0);
+  await page.reload();
+  await menu(page).click();
+  await shows(page, USER.email);
+  await expect(titles).toHaveCount(0);
+});
+
+test('a list made without an answer is not made again by the next press', async ({ page }) => {
+  const mock = await mockSupabase(page, {
+    rows: [row({ viz: 'stack-array', title: 'Mine', example: { format: 1 } })],
+  });
+  await page.goto('/stack-array/');
+  await page.getByRole('tab', { name: 'Examples' }).click();
+  await page.getByRole('button', { name: 'Add Mine to a lesson list' }).click();
+  await page.getByLabel('Name of the new list').fill('Week 1');
+  let cut = true;
+  await page.route(`${HOST}/rest/v1/lesson_lists*`, async (route) => {
+    if (!cut || route.request().method() !== 'POST') return route.fallback();
+    cut = false;
+    // The server makes the list, and its answer is lost.
+    mock.lists.push(listRow({ title: 'Week 1' }));
+    await route.abort();
+  });
+  const press = page.getByRole('button', { name: 'Make the list and add' });
+  await press.click();
+  await expect(page.getByText('Could not reach the account server.')).toBeVisible();
+  await press.click();
+  await expect(page.getByText('Added "Mine" to "Week 1".')).toBeVisible();
+  expect([mock.lists.length, mock.items.length]).toEqual([1, 1]);
 });

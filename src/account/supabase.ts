@@ -20,7 +20,7 @@ import {
   type PreferencesFields,
   type SharedExample,
 } from './backend';
-import { SESSION_KEY, type AccountConfig } from './config';
+import { SESSION_KEY, storedUser, type AccountConfig } from './config';
 import { toAccountError } from './errors';
 import { readSharedLessonList, supabaseLessonLists } from './lists-supabase';
 import { browserId, checkSignInCode, requestSignInLink } from './link-service';
@@ -30,6 +30,20 @@ import { personClients, problemWith, type Person } from './person-client';
 const TIMEOUT_MS = 15_000;
 /** How long a sign-out waits for the token to be refreshed. */
 const SIGN_OUT_WAIT_MS = 4000;
+/** How often, and how long apart, the storage is looked at after news of a change. */
+const LOOKS = 20;
+const LOOK_PAUSE_MS = 50;
+
+/** Whether localStorage takes a write, as supabase-js asks it when it starts. */
+function canStore(): boolean {
+  try {
+    localStorage.setItem('stepwise:can-store', '1');
+    localStorage.removeItem('stepwise:can-store');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const COLUMNS = 'id, viz, title, notes, example, shared, created_at, updated_at';
 
@@ -174,6 +188,14 @@ export function createSupabaseBackend(
     }
   }
 
+  /**
+   * supabase-js keeps the session in memory when it cannot write to localStorage as it starts.
+   * What is stored then says nothing about this page.
+   */
+  const inStorage = canStore();
+  /** Whose session is stored; undefined when that cannot be told. */
+  const whoIsStored = () => (inStorage ? storedUser(sessionStore) : undefined);
+
   const sessionUser = (session: Session | null): AccountUser | null => toUser(session?.user);
 
   return {
@@ -282,14 +304,34 @@ export function createSupabaseBackend(
           return null;
         }
         const user = toUser(fresh.user);
+        // The stored session decides whom the page shows.
+        const stored = whoIsStored();
+        if (stored !== undefined && stored?.id !== user?.id) return stored;
         ensureProfile(user);
         return user;
       }),
 
     onUserChange(listener) {
+      // The stored session decides whom the page shows: what supabase-js says is passed on once the
+      // storage agrees (it may take a moment), and otherwise whoever is stored.
+      let latest = 0;
+      async function pass(said: AccountUser | null, turn: number) {
+        for (let look = 1; ; look++) {
+          const stored = whoIsStored();
+          if (stored === undefined || stored?.id === said?.id) return listener(said);
+          if (look === LOOKS) {
+            // Nobody, it says, though a session is kept that could not be renewed: that is no news.
+            if (said) listener(stored);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, options.pauseMs ?? LOOK_PAUSE_MS));
+          if (turn !== latest) return;
+        }
+      }
       const { data } = client.auth.onAuthStateChange((_event, session) => {
+        const turn = ++latest;
         // Callbacks run inside supabase-js's own bookkeeping: hand the change over afterwards.
-        setTimeout(() => listener(sessionUser(session)), 0);
+        setTimeout(() => void pass(sessionUser(session), turn), 0);
       });
       return () => data.subscription.unsubscribe();
     },

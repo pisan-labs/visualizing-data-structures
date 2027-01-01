@@ -16,7 +16,7 @@ import {
   type PersonBackend,
   type SharedExample,
 } from './backend';
-import { accountConfig, SESSION_KEY } from './config';
+import { accountConfig, SESSION_KEY, storedUser } from './config';
 import {
   CODE_MESSAGES,
   CODE_MINUTES,
@@ -55,6 +55,14 @@ const userChanges = listeners<[AccountUser | null]>();
  */
 export const onAccountUser = userChanges.add;
 
+const storedChanges = listeners<[string | null]>();
+
+/**
+ * Called in an embed, which shows no account and never loads the account service, with whose
+ * session this browser holds (an id, or null): as the page starts, and when another tab changes it.
+ */
+export const onStoredPerson = storedChanges.add;
+
 /**
  * A right code whose sign-in did not go through for want of a connection: its token (the email's
  * link) still works, and the service has already spent the code, so a next try with the same code
@@ -85,7 +93,7 @@ export const startupChecked: Promise<void> = new Promise((resolve) => (markCheck
 /** True while this page signs somebody out. */
 let signingOut = false;
 const SIGNED_OUT =
-  'You are signed out here. Your settings and progress do not show while you are signed out; they come back when you sign in again.';
+  'You are signed out here, so your settings and progress do not show. Anything kept in your account shows again when you sign in.';
 
 type Factory = () => Promise<AccountBackend>;
 
@@ -112,6 +120,8 @@ export function connect(): Promise<AccountBackend> {
         // view, so say why. "Sign out" and a delete here have words of their own.
         if (!user && account.user && !signingOut) notify(SIGNED_OUT);
         setUser(user);
+        // Also when the page showed nobody already: it may still hold the copy it started with.
+        if (!user) userChanges.emit(null);
       });
       return b;
     },
@@ -154,6 +164,27 @@ export function hasStoredSession(): boolean {
   }
 }
 
+/**
+ * Show whoever's session this browser holds now: another tab changed it, or this page is back from
+ * the browser's cache. A page that started signed out has no account service to tell it; without
+ * this it would go on writing to nobody's copy.
+ */
+function followStored(embed: boolean): void {
+  const user = storedUser();
+  // There is a session, and it cannot be read: leave it to the account service.
+  if (user === undefined) return;
+  const id = user?.id ?? null;
+  if (embed) return storedChanges.emit(id);
+  if (id === (account.user?.id ?? null)) {
+    // Nobody, as shown; the page may still hold the copy it started with.
+    if (!user) userChanges.emit(null);
+    return;
+  }
+  if (!user && !signingOut) notify(SIGNED_OUT);
+  // The sync that starts for them loads the account service, which tells this page from here on.
+  setUser(user);
+}
+
 let started = false;
 
 /**
@@ -164,6 +195,14 @@ export function startAccounts(): void {
   if (started) return;
   started = true;
   if (!account.enabled) return markChecked();
+  // Embeds never sign in and show no account UI, so they leave a stored session alone.
+  const embed = /(?:^#|&)embed=1(?:&|$)/.test(location.hash);
+  addEventListener('storage', (e) => {
+    if (e.key === SESSION_KEY || e.key === null) followStored(embed);
+  });
+  addEventListener('pageshow', (e) => {
+    if (e.persisted) followStored(embed);
+  });
   const { ret, search, hash } = readAuthReturn(location.search, location.hash);
   if (ret) {
     const back = takeStash();
@@ -179,10 +218,9 @@ export function startAccounts(): void {
     void finishSignIn(ret).finally(markChecked);
     return;
   }
-  // Embeds never sign in and show no account UI, so they leave a stored session alone.
-  const embed = /(?:^#|&)embed=1(?:&|$)/.test(location.hash);
-  if (!embed && hasStoredSession()) void refresh().finally(markChecked);
-  else markChecked();
+  if (embed) followStored(embed);
+  else if (hasStoredSession()) return void refresh().finally(markChecked);
+  markChecked();
 }
 
 async function refresh(): Promise<void> {
@@ -367,7 +405,7 @@ export async function signOut(say = true): Promise<void> {
     );
   else
     notify(
-      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
+      'Signed out, so your settings and progress do not show. Anything kept in your account shows again when you sign in.',
     );
 }
 

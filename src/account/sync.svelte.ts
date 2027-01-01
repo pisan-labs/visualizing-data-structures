@@ -41,6 +41,7 @@ import {
   connectAs,
   hasStoredSession,
   onAccountUser,
+  onStoredPerson,
   signOut,
   startupChecked,
 } from './account.svelte';
@@ -357,8 +358,29 @@ const browserCopy: LocalCopy = {
 /** The app's sync, following the signed-in reader. */
 export const sync = new AccountSync((id) => connectAs(id)(), browserCopy);
 
+/**
+ * A page that starts with somebody signed in, and finds work in nobody's copy: a tab that had not
+ * heard of their sign-in was left or loaded again, or there was no room for it before. It is taken
+ * to be theirs, because it would otherwise go to the next person. Quietly: if there is still no
+ * room it stays, and the page said so when they signed in.
+ */
+export function takeLeftBehind(userId: string): void {
+  if (!holdsCopyOf(userId) || !copyHasAnything(null)) return;
+  // If there is no room, the page goes back to what is stored: not while it holds more than that.
+  if (!prefsAreStored() || !progress.isStored) return;
+  // Nobody's work is read from storage, so what the page shows stays as it is.
+  holdCopyOf(null);
+  const work = nobodysWork();
+  holdCopyOf(userId);
+  if (!join(work, userId)) return;
+  tellCopyChanged();
+  sync.changed();
+}
+
 if (typeof window !== 'undefined') {
   onAccountUser((user) => sync.userChanged(user));
+  // An embed keeps to the copy of whoever is signed in, and sends nothing.
+  onStoredPerson((id) => browserCopy.hold!(id));
   onPrefChange(() => sync.changed());
   progress.onChange(() => sync.changed());
   onSeenChange(() => sync.changed());
@@ -372,6 +394,7 @@ if (typeof window !== 'undefined') {
   // that the session is over, nobody is signed in.
   void startupChecked.then(() => {
     if (!account.user && !hasStoredSession()) sync.userChanged(null);
+    if (account.user) takeLeftBehind(account.user.id);
   });
 }
 

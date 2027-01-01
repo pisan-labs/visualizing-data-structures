@@ -538,7 +538,7 @@ describe('deleting and signing out', () => {
     expect(host.storage.getItem(SESSION_KEY)).toBeNull();
     expect(page.accounts.account.user).toBeNull();
     expect(page.state.notices.map((n) => n.text)).toEqual([
-      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
+      'Signed out, so your settings and progress do not show. Anything kept in your account shows again when you sign in.',
     ]);
   });
 
@@ -869,7 +869,7 @@ describe('signed out after Ann', () => {
     signIn(null);
     await page.hears(null);
     expect(page.state.notices.at(-1)!.text).toBe(
-      'You are signed out here. Your settings and progress do not show while you are signed out; they come back when you sign in again.',
+      'You are signed out here, so your settings and progress do not show. Anything kept in your account shows again when you sign in.',
     );
     expect(page.state.notices).toHaveLength(2);
   });

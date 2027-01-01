@@ -4,7 +4,7 @@
  * change or hears of it halfway (src/account/person-client.ts). The backend's own tests are in
  * src/account/session-moved.test.ts; these hold the components to whom they were pressed for.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { listRow } from './lists-mock';
 import {
   accountsOn,
@@ -224,6 +224,12 @@ test('settings and progress stay with the reader they were made by, in both tabs
   context,
 }) => {
   const mock = await mockSupabase(page);
+  // This tab misses what the other one does to the session, as a page asleep does.
+  await page.addInitScript(() =>
+    addEventListener('storage', (e) => {
+      if (e.key === 'stepwise:auth') e.stopImmediatePropagation();
+    }),
+  );
   await page.goto('/stack-array/');
   await menu(page).click();
   await shows(page, USER.email);
@@ -350,7 +356,7 @@ test('signed out, the page is nobody’s: what is done there goes to who signs i
   await header(page).getByRole('button', { name: 'Sign out' }).click();
   await expect(
     page.getByText(
-      'Signed out. Your settings and progress do not show while you are signed out; they come back when you sign in again, with the examples in your account.',
+      'Signed out, so your settings and progress do not show. Anything kept in your account shows again when you sign in.',
     ),
   ).toBeVisible();
   await expect(theme).toHaveValue('auto');
@@ -442,7 +448,7 @@ test('a session that is over as the page starts shows nobody’s copy, and says 
     }),
   );
   await page.goto('/');
-  await expect(page.getByText('You are signed out here.')).toHaveCount(1);
+  await expect(page.getByText('You are signed out here')).toHaveCount(1);
   await expect(header(page).getByRole('combobox', { name: 'Theme' })).toHaveValue('auto');
   await expect(header(page).getByRole('button', { name: 'Sign in' })).toBeVisible();
 });
@@ -466,7 +472,7 @@ test('a session that could not be renewed as the page starts shows nobody’s co
     }),
   );
   await page.goto('/');
-  await expect(page.getByText('You are signed out here.')).toHaveCount(1);
+  await expect(page.getByText('You are signed out here')).toHaveCount(1);
   await expect(header(page).getByRole('combobox', { name: 'Theme' })).toHaveValue('auto');
 });
 
@@ -517,4 +523,106 @@ test('a list made without an answer is not made again by the next press', async 
   await press.click();
   await expect(page.getByText('Added "Mine" to "Week 1".')).toBeVisible();
   expect([mock.lists.length, mock.items.length]).toEqual([1, 1]);
+});
+
+test.describe('two tabs of one browser', () => {
+  /** One account service for every tab. */
+  async function browserOf(context: BrowserContext) {
+    await accountsOn(context as unknown as Page);
+    return mockSupabase(context as unknown as Page);
+  }
+  /** Sign in (the emailed link, in this tab) and wait until the page shows them. */
+  async function signsIn(tab: Page, who: typeof USER) {
+    await tab.goto(`/?token_hash=${who === OTHER ? 'other' : 'reader'}&type=email`);
+    await tab.getByRole('button', { name: 'Finish signing in' }).click();
+    await shows(tab, who.email);
+  }
+  async function signsOut(tab: Page) {
+    await menu(tab).click();
+    await header(tab).getByRole('button', { name: 'Sign out' }).click();
+    await expect(header(tab).getByRole('button', { name: 'Sign in' })).toBeVisible();
+  }
+  const lesson = (tab: Page) => tab.locator('.learn .lesson').getByRole('checkbox').first();
+  const openLesson = async (tab: Page, id: string) => {
+    await tab.goto(`/${id}/`);
+    await tab.getByRole('tab', { name: 'Learn' }).click();
+  };
+  const pagesOf = (row: { progress: unknown } | undefined) =>
+    Object.keys((row?.progress as { pages?: object } | undefined)?.pages ?? {});
+
+  for (const reload of [false, true])
+    test(`a tab loaded signed out follows a sign-in in another${reload ? ', and a reload' : ''}`, async ({
+      context,
+    }) => {
+      const mock = await browserOf(context);
+      const [one, two] = [await context.newPage(), await context.newPage()];
+      await one.goto('/');
+      await openLesson(two, 'avl');
+      await expect(header(two).getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+      await signsIn(one, USER);
+      await shows(two, USER.email);
+      await lesson(two).check();
+      if (reload) {
+        await two.reload();
+        await two.getByRole('tab', { name: 'Learn' }).click();
+      }
+      await expect(lesson(two)).toBeChecked();
+      await expect.poll(() => pagesOf(mock.preferences), { timeout: 10_000 }).toEqual(['avl']);
+
+      // They sign out in one tab; the other shows nobody, and says why.
+      await signsOut(one);
+      await expect(lesson(two)).not.toBeChecked();
+      await expect(two.getByText('You are signed out here, so')).toHaveCount(1);
+
+      // The next person gets none of it.
+      await signsIn(one, OTHER);
+      await shows(two, OTHER.email);
+      await expect(lesson(two)).not.toBeChecked();
+      await one.waitForTimeout(3500);
+      expect(pagesOf(mock.otherPreferences)).toEqual([]);
+      expect(pagesOf(mock.preferences)).toEqual(['avl']);
+    });
+
+  test('a delete with a lesson page open in a second tab leaves nothing of them here', async ({
+    context,
+  }) => {
+    await browserOf(context);
+    const one = await context.newPage();
+    await signsIn(one, USER);
+    const two = await context.newPage();
+    await openLesson(two, 'bst');
+    await shows(two, USER.email);
+    await lesson(two).check();
+    // A lesson on screen for a second counts as read: let that pass while it is still theirs.
+    await two.waitForTimeout(1500);
+    await menu(one).click();
+    await header(one).getByRole('button', { name: 'Delete my StepWise data' }).click();
+    const ask = one.getByRole('dialog', { name: 'Delete my StepWise data' });
+    await ask.getByRole('button', { name: 'Delete my data' }).click();
+    await expect(ask.getByRole('status')).toContainText('is deleted');
+    await expect(
+      two.getByText(
+        'You are signed out here, so your settings and progress do not show. Anything kept in your account shows again when you sign in.',
+      ),
+    ).toBeVisible();
+    await expect(lesson(two)).not.toBeChecked();
+    const left = () =>
+      one.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('stepwise:copy:')));
+    expect(await left()).toEqual([]);
+    await two.close();
+    expect(await left()).toEqual([]);
+  });
+
+  test('an embed open at a sign-out lets go of the reader’s theme', async ({ context }) => {
+    await browserOf(context);
+    const one = await context.newPage();
+    await signsIn(one, USER);
+    await header(one).getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+    const embed = await context.newPage();
+    await embed.goto('/bst/#embed=1');
+    await expect(embed.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await signsOut(one);
+    await expect(embed.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+  });
 });

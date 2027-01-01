@@ -12,7 +12,7 @@
  * there when she signs in again. When she signs out the page holds nobody's copy, and nothing done
  * after that is hers.
  */
-import { SESSION_KEY } from '../account/config';
+import { storedUser } from '../account/config';
 import { listeners } from '../engine/listeners';
 import { readJson, removeJson, writeJson } from '../engine/storage';
 
@@ -45,15 +45,8 @@ export const copyHasAnything = (id: string | null): boolean =>
  * holds then joins theirs (and a browser from before there were copies keeps its data there).
  */
 function firstHolder(): string | null {
-  try {
-    const session = JSON.parse(localStorage.getItem(SESSION_KEY)!) as {
-      user?: { id?: unknown };
-    } | null;
-    const id = session?.user?.id;
-    return typeof id === 'string' && copyHasAnything(id) ? id : null;
-  } catch {
-    return null;
-  }
+  const id = storedUser()?.id;
+  return id !== undefined && copyHasAnything(id) ? id : null;
 }
 
 /** Whose copy this page holds; null for nobody's. */
@@ -63,6 +56,12 @@ let holder = firstHolder();
 export const copyKey = (key: (typeof COPY_KEYS)[number]): string => prefixOf(holder) + key;
 
 export const holdsCopyOf = (id: string | null): boolean => holder === id;
+
+/**
+ * Whether the person whose copy this page holds still has one. Another tab may have removed it
+ * (their data is deleted), and a page that is letting go of it must not start it again.
+ */
+export const heldCopyIsThere = (): boolean => holder === null || copyHasAnything(holder);
 
 /** Hold this person's copy, or (null) nobody's. What the page shows then has to be read again. */
 export function holdCopyOf(id: string | null): void {

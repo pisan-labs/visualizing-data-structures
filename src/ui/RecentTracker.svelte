@@ -9,7 +9,7 @@
     RECENT_KEY,
     type RecentPage,
   } from '../progress/recent';
-  import { copyKey, onCopyLeaving } from './own-copy';
+  import { copyKey, heldCopyIsThere, onCopyLeaving } from './own-copy';
   import type { Session } from './session.svelte';
 
   /**
@@ -66,7 +66,7 @@
   onMount(() => {
     addEventListener('pagehide', remember);
     const unfollow = onCopyLeaving(() => {
-      remember();
+      if (heldCopyIsThere()) remember();
       before = where();
     });
     document.addEventListener('visibilitychange', onHidden);

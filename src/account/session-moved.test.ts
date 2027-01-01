@@ -340,7 +340,8 @@ describe('the page hears of Bob while Ann’s press is on its way', () => {
   it('the profile made sure of at a check is not asked for as whoever came next', async () => {
     host.after = { request: 'GET auth/v1/user', run: () => host.otherTab(sessionOf(BOB)) };
     host.sent = [];
-    expect((await raw.currentUser())?.id).toBe(ANN);
+    // The check answers with who is there by then.
+    expect(await raw.currentUser()).toEqual(person(BOB));
     await new Promise((r) => setTimeout(r, 100));
     expect(host.sent).toEqual(['GET auth/v1/user as Ann']);
     // Ann was not marked as done: the next check asks, as her.

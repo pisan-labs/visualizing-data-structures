@@ -24,7 +24,7 @@ import { SESSION_KEY, type AccountConfig } from './config';
 import { toAccountError } from './errors';
 import { readSharedLessonList, supabaseLessonLists } from './lists-supabase';
 import { browserId, checkSignInCode, requestSignInLink } from './link-service';
-import { personClients, type Person } from './person-client';
+import { personClients, problemWith, type Person } from './person-client';
 
 /** A request that gets no answer in this long counts as unreachable. */
 const TIMEOUT_MS = 15_000;
@@ -229,11 +229,19 @@ export function createSupabaseBackend(
         return user;
       }),
 
-    signOut: () =>
+    signOut: (personId) =>
       guard(async () => {
+        // Whoever is stored is who would be signed out: make sure it is the one who asked.
+        const { session } = (await client.auth.getSession()).data;
+        const problem = session && personId ? problemWith(session, personId) : null;
+        if (problem) {
+          if (session!.user.id === personId) throw new AccountError(problem);
+          return sessionUser(session);
+        }
         // Only this site in this browser: a global sign-out would end every HintWise app's
         // session. supabase-js forgets the session here even when the server cannot be told.
         await client.auth.signOut({ scope: 'local' });
+        return null;
       }),
 
     currentUser: () =>
@@ -386,9 +394,24 @@ function personBackend(person: () => Promise<Person>): PersonBackend {
         const problem = toAccountError(error, status);
         if (problem.kind !== 'unavailable') throw problem;
         // The database has no delete_my_data yet: delete table by table, skipping missing ones.
-        for (const name of ['preferences', 'lesson_lists', 'saved_examples']) {
+        // One that fails says what is gone already. Preferences go last, because a failed delete
+        // starts the sync again, which would write them back.
+        const gone: string[] = [];
+        for (const [name, words] of [
+          ['lesson_lists', 'your lesson lists'],
+          ['saved_examples', 'your saved examples'],
+          ['preferences', 'your preferences'],
+        ] as const) {
           const { error: e, status: st } = await client.from(name).delete().eq('owner', owner);
-          if (e && toAccountError(e, st).kind !== 'unavailable') throw toAccountError(e, st);
+          if (!e) {
+            gone.push(words);
+            continue;
+          }
+          const why = toAccountError(e, st);
+          if (why.kind === 'unavailable') continue;
+          throw gone.length
+            ? new AccountError(why.kind, `Deleted so far: ${gone.join(' and ')}. ${why.message}`)
+            : why;
         }
       }),
   };

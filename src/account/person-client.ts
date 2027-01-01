@@ -36,7 +36,7 @@ export function tokenSubject(token: string): string | null {
 }
 
 /** Why this session may not be used for this person, or null when it is theirs. */
-function problemWith(session: Session | null, personId: string): AccountErrorKind | null {
+export function problemWith(session: Session | null, personId: string): AccountErrorKind | null {
   if (!session) return 'expired';
   // The session names them, and the token it would send is theirs too.
   return session.user?.id === personId && tokenSubject(session.access_token) === personId

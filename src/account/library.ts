@@ -4,6 +4,7 @@
  */
 import { readJson, writeJson, type LibraryItem } from '../engine/storage';
 import type { SavedExample } from '../engine/types';
+import { connectAs } from './account.svelte';
 import {
   asAccountError,
   LIMITS,
@@ -82,4 +83,16 @@ export async function copyBrowserExamples(
     copied++;
   }
   return { copied, left: 0, error: null };
+}
+
+/**
+ * The "Copy to your account" button, pressed for this person: their calls and their record of what
+ * is copied, whoever the page shows once the account service answers. Throws AccountError when it
+ * cannot be reached.
+ */
+export async function copyToAccountOf(
+  userId: string,
+  library: LibraryItem[],
+): ReturnType<typeof copyBrowserExamples> {
+  return copyBrowserExamples(await connectAs(userId)(), userId, library);
 }

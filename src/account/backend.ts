@@ -144,7 +144,11 @@ export interface AccountBackend extends PersonBackend, LessonListBackend {
   signInWithGoogle(returnTo: string): Promise<void>;
   /** Finish a sign-in that came back in the address. */
   completeSignIn(ret: AuthReturn): Promise<AccountUser>;
-  signOut(): Promise<void>;
+  /**
+   * Sign out in this browser. With a person's id, only them: when somebody else is signed in by
+   * now, nothing is sent and nothing ends, and the answer is who that is (otherwise null).
+   */
+  signOut(personId?: string): Promise<AccountUser | null>;
   /** The signed-in reader, or null. */
   currentUser(): Promise<AccountUser | null>;
   /** Called when the reader signs in or out, here or in another tab. Returns an unsubscribe. */

@@ -13,6 +13,7 @@ import {
   OTHER,
   OTHER_SESSION,
   row,
+  SESSION,
   storedSession,
   USER,
 } from './supabase-mock';
@@ -137,7 +138,10 @@ test('an example going into a new list stays with the reader who pressed Add', a
   // The panel is the other reader's now.
   await expect(page.getByText('Nothing from this page in your account yet.')).toBeVisible();
   release();
-  await expect(page.getByText(NOT_SENT)).toBeVisible();
+  // The list was made before the change: the words say so.
+  await expect(
+    page.getByText('The list "Week 1" was made, and it is empty. This browser could not confirm'),
+  ).toContainText(NOT_SENT);
   expect(seen).toContain(`POST lesson_lists as ${USER.email}`);
   expect(seen.filter((s) => s.includes('lesson_list_items'))).toEqual([]);
 });
@@ -185,4 +189,138 @@ test('a list made as the page moves on is not opened as the other reader', async
   await page.waitForTimeout(500);
   // Only the other reader's own lists were read.
   expect(asOther(seen, 'lesson_lists')).toHaveLength(1);
+});
+
+test('a list made whose example did not get an answer: says so, and Add again uses it', async ({
+  page,
+}) => {
+  const mock = await mockSupabase(page, {
+    rows: [row({ viz: 'stack-array', title: 'Mine', example: { format: 1 } })],
+  });
+  await page.goto('/stack-array/');
+  await page.getByRole('tab', { name: 'Examples' }).click();
+  await page.getByRole('button', { name: 'Add Mine to a lesson list' }).click();
+  await page.getByLabel('Name of the new list').fill('Week 1');
+  let cut = true;
+  await page.route(`${HOST}/rest/v1/lesson_list_items*`, (route) =>
+    cut && route.request().method() === 'POST' ? route.abort() : route.fallback(),
+  );
+  await page.getByRole('button', { name: 'Make the list and add' }).click();
+  await expect(
+    page.getByText(
+      'The list "Week 1" was made, but the example may not be in it. Could not reach the account server.',
+    ),
+  ).toBeVisible();
+  cut = false;
+  // The list is the one picked now, so there is no second one.
+  await expect(page.getByLabel('Lesson list', { exact: true })).toHaveValue(mock.lists[0]!.id);
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByText('Added "Mine" to "Week 1".')).toBeVisible();
+  expect([mock.lists.length, mock.items.length]).toEqual([1, 1]);
+});
+
+test('settings and progress stay with the reader they were made by, in both tabs', async ({
+  page,
+  context,
+}) => {
+  const mock = await mockSupabase(page);
+  await page.goto('/stack-array/');
+  await menu(page).click();
+  await shows(page, USER.email);
+  const theme = (p: Page) => header(p).getByRole('combobox', { name: 'Theme' });
+  await theme(page).selectOption('dark');
+  await expect
+    .poll(() => mock.preferences?.prefs, { timeout: 10_000 })
+    .toMatchObject({
+      theme: { value: 'dark' },
+    });
+
+  // Another tab signs the other reader in, and is kept from telling this one.
+  const tab = await context.newPage();
+  await tab.addInitScript(() => Reflect.deleteProperty(window, 'BroadcastChannel'));
+  await accountsOn(tab);
+  const second = await mockSupabase(tab);
+  await tab.addInitScript(
+    (s) => localStorage.setItem('stepwise:auth', JSON.stringify(s)),
+    OTHER_SESSION,
+  );
+  await tab.goto('/stack-array/');
+  await menu(tab).click();
+  await shows(tab, OTHER.email);
+  // They start with the usual settings, not the first reader's.
+  await expect(theme(tab)).toHaveValue('auto');
+  await theme(tab).selectOption('light');
+  await expect
+    .poll(() => second.otherPreferences?.prefs, { timeout: 10_000 })
+    .toMatchObject({ theme: { value: 'light' } });
+
+  // A change in the first tab is still the first reader's, and is not sent.
+  const keys = () =>
+    page.evaluate(
+      (id) => ['', `copy:${id}:`].map((c) => localStorage.getItem(`stepwise:${c}theme`)),
+      OTHER.id,
+    );
+  await theme(page).selectOption('contrast');
+  expect(await keys()).toEqual(['"contrast"', '"light"']);
+
+  // The first tab hears: it shows the other reader's settings, and sends them nothing of the first's.
+  await otherTab(page, true);
+  await shows(page, OTHER.email);
+  await expect(theme(page)).toHaveValue('light');
+  await page.waitForTimeout(4000);
+  for (const m of [mock, second])
+    expect(JSON.stringify(m.otherPreferences ?? null)).not.toMatch(/dark|contrast/);
+  expect(mock.preferences?.prefs).toMatchObject({ theme: { value: 'dark' } });
+
+  // A new page opens with the copy on show last, and the first reader finds their change again.
+  await page.reload();
+  await expect(theme(page)).toHaveValue('light');
+  await page.evaluate((s) => {
+    localStorage.setItem('stepwise:auth', JSON.stringify(s));
+    new BroadcastChannel('stepwise:auth').postMessage({ event: 'SIGNED_IN', session: s });
+  }, SESSION);
+  await expect(theme(page)).toHaveValue('contrast');
+  await expect.poll(() => mock.preferences?.prefs).toMatchObject({ theme: { value: 'contrast' } });
+});
+
+test('a delete leaves a reader who signed in meanwhile signed in, and says whose data is gone', async ({
+  page,
+}) => {
+  const mock = await mockSupabase(page);
+  await page.goto('/');
+  await menu(page).click();
+  await shows(page, USER.email);
+  await header(page).getByRole('button', { name: 'Delete my StepWise data' }).click();
+  const ask = page.getByRole('dialog', { name: 'Delete my StepWise data' });
+  const { held, release } = await hold(page, 'POST', 'rpc/delete_my_data');
+  await ask.getByRole('button', { name: 'Delete my data' }).click();
+  await held;
+  await otherTab(page, false);
+  release();
+  await expect(ask.getByRole('status')).toHaveText(
+    `The StepWise data of ${USER.email} is deleted, and that account is no longer signed in here. ${OTHER.email} has signed in since, and nothing of theirs was deleted.`,
+  );
+  await shows(page, OTHER.email);
+  expect(mock.calls.filter((c) => c.url.pathname === '/auth/v1/logout')).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('stepwise:auth'))).toContain(OTHER.id);
+  await ask.getByRole('button', { name: 'Close' }).click();
+  await expect(menu(page)).toBeFocused();
+});
+
+test('Sign out leaves a reader the page had not heard of signed in, and shows them', async ({
+  page,
+}) => {
+  const mock = await mockSupabase(page);
+  await page.goto('/');
+  await menu(page).click();
+  await shows(page, USER.email);
+  await otherTab(page, false);
+  await header(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(
+    page.getByText(
+      `${USER.email} was no longer signed in here: ${OTHER.email} has signed in since, and stays signed in.`,
+    ),
+  ).toBeVisible();
+  await shows(page, OTHER.email);
+  expect(mock.calls.filter((c) => c.url.pathname === '/auth/v1/logout')).toEqual([]);
 });

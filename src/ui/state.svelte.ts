@@ -2,6 +2,7 @@ import { listeners } from '../engine/listeners';
 import { readJson, removeJson, writeJson } from '../engine/storage';
 import type { Level } from '../engine/types';
 import { now } from '../progress/progress';
+import { copyKey } from './own-copy';
 
 export type Theme = 'auto' | 'light' | 'dark' | 'contrast';
 export type Tab = 'learn' | 'bigo' | 'practice' | 'examples' | 'trace' | 'history';
@@ -15,14 +16,19 @@ const DEFAULTS = {
   codeView: 'formal' as CodeView,
 };
 
-/** Per-viewer conveniences, remembered in the browser when storage is available. */
-export const prefs = $state({
-  theme: readJson<Theme>('theme', DEFAULTS.theme),
-  speed: readJson<number>('speed', DEFAULTS.speed),
-  detail: readJson<Level>('detail', DEFAULTS.detail),
-  tab: readJson<Tab>('tab', DEFAULTS.tab),
-  codeView: readJson<CodeView>('codeView', DEFAULTS.codeView),
+const readPrefs = () => ({
+  theme: readJson<Theme>(copyKey('theme'), DEFAULTS.theme),
+  speed: readJson<number>(copyKey('speed'), DEFAULTS.speed),
+  detail: readJson<Level>(copyKey('detail'), DEFAULTS.detail),
+  tab: readJson<Tab>(copyKey('tab'), DEFAULTS.tab),
+  codeView: readJson<CodeView>(copyKey('codeView'), DEFAULTS.codeView),
 });
+
+/**
+ * Per-viewer conveniences, remembered in the browser when storage is available, in the copy this
+ * page holds (./own-copy.ts).
+ */
+export const prefs = $state(readPrefs());
 
 type PrefKey = keyof typeof prefs;
 const PREF_KEYS = Object.keys(DEFAULTS) as PrefKey[];
@@ -31,7 +37,7 @@ const PREF_KEYS = Object.keys(DEFAULTS) as PrefKey[];
 // the account, src/account/sync.svelte.ts) can keep the later choice per preference.
 const TIMES = 'pref-times';
 const readTimes = (): Record<string, unknown> => {
-  const t = readJson<unknown>(TIMES, {});
+  const t = readJson<unknown>(copyKey(TIMES), {});
   return t && typeof t === 'object' && !Array.isArray(t) ? (t as Record<string, unknown>) : {};
 };
 
@@ -46,8 +52,8 @@ export const onPrefsApplied = applied.add;
 
 export function setPref<K extends PrefKey>(key: K, value: (typeof prefs)[K]): void {
   prefs[key] = value;
-  writeJson(key, value);
-  writeJson(TIMES, { ...readTimes(), [key]: now() });
+  writeJson(copyKey(key), value);
+  writeJson(copyKey(TIMES), { ...readTimes(), [key]: now() });
   changes.emit();
 }
 
@@ -60,7 +66,7 @@ export function storedPrefs(): Partial<Record<PrefKey, { value: unknown; at: str
   const times = readTimes();
   const out: Partial<Record<PrefKey, { value: unknown; at: string | null }>> = {};
   for (const key of PREF_KEYS) {
-    const value = readJson<unknown>(key, undefined);
+    const value = readJson<unknown>(copyKey(key), undefined);
     if (value === undefined) continue;
     const at = times[key];
     out[key] = { value, at: typeof at === 'string' ? at : null };
@@ -75,10 +81,10 @@ export function applyPrefs(given: Partial<Record<PrefKey, { value: unknown; at: 
     const p = given[key];
     if (!p) continue;
     (prefs as Record<PrefKey, unknown>)[key] = p.value;
-    writeJson(key, p.value);
+    writeJson(copyKey(key), p.value);
     times[key] = p.at;
   }
-  writeJson(TIMES, times);
+  writeJson(copyKey(TIMES), times);
   applied.emit();
 }
 
@@ -86,11 +92,24 @@ export function applyPrefs(given: Partial<Record<PrefKey, { value: unknown; at: 
 export function clearPrefs(): void {
   for (const key of PREF_KEYS) {
     (prefs as Record<PrefKey, unknown>)[key] = DEFAULTS[key];
-    removeJson(key);
+    removeJson(copyKey(key));
   }
-  removeJson(TIMES);
+  removeJson(copyKey(TIMES));
   applied.emit();
 }
+
+/**
+ * The page holds another person's copy now (./own-copy.ts): show theirs. The tab open on the page
+ * stays open unless they have chosen one; it is not stored as their choice.
+ */
+export function showPrefsOfCopy(): void {
+  const tab = readJson<Tab>(copyKey('tab'), prefs.tab);
+  Object.assign(prefs, readPrefs(), { tab });
+  applied.emit();
+}
+
+/** The keys a copy keeps its preferences under. */
+export const PREF_STORAGE_KEYS: readonly string[] = [...PREF_KEYS, TIMES];
 
 export interface Notice {
   id: number;

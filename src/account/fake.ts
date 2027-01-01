@@ -146,8 +146,10 @@ export function createFakeBackend(server: FakeServer = createFakeServer()): Fake
       return fake.signInAs('returned@example.com');
     },
 
-    async signOut() {
+    async signOut(personId) {
+      if (personId && user && user.id !== personId) return user;
       setUser(null);
+      return null;
     },
 
     async currentUser() {

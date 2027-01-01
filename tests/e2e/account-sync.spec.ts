@@ -332,7 +332,7 @@ test.describe('signed in', () => {
     await header(page).getByRole('button', { name: 'Delete my StepWise data' }).click();
     await ask.getByRole('button', { name: 'Delete my data' }).click();
     await expect(ask.getByRole('status')).toHaveText(
-      'Your StepWise data is deleted, and you are signed out.',
+      `The StepWise data of ${USER.email} is deleted, and that account is signed out here.`,
     );
     await expect(ask).toContainText('shared with other HintWise apps');
     await expect(ask.getByRole('link', { name: 'builder@hintwise.org' })).toHaveAttribute(

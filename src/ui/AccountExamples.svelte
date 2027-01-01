@@ -2,7 +2,7 @@
   import { tick, type Snippet } from 'svelte';
   import { connectAs } from '../account/account.svelte';
   import { asAccountError, exampleOf, type AccountExample } from '../account/backend';
-  import { copyBrowserExamples, notYetCopied } from '../account/library';
+  import { copyToAccountOf, notYetCopied } from '../account/library';
   import { AccountShelf } from '../account/shelf.svelte';
   import { ExampleError, validateExample } from '../engine/example';
   import type { LibraryItem } from '../engine/storage';
@@ -51,10 +51,8 @@
 
   async function copyToAccount() {
     copying = true;
-    // Whose button was pressed: `userId` may be somebody else once the account is connected.
-    const me = userId;
     try {
-      const { copied, left, error } = await copyBrowserExamples(await connectAs(me)(), me, library);
+      const { copied, left, error } = await copyToAccountOf(userId, library);
       const n = (k: number) => `${k} ${k === 1 ? 'example' : 'examples'}`;
       if (error) {
         notify(

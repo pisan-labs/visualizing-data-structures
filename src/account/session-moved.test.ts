@@ -13,7 +13,7 @@ import * as accounts from './account.svelte';
 import type { AccountBackend, AccountUser } from './backend';
 import { SESSION_KEY } from './config';
 import { ANN, BOB, createFakeHost, emailOf, sessionOf, type FakeHost } from './fake-host';
-import { copyBrowserExamples } from './library';
+import { copyBrowserExamples, copyToAccountOf, notYetCopied } from './library';
 import { AccountShelf } from './shelf.svelte';
 import { createSupabaseBackend, type SupabaseOptions } from './supabase';
 import * as syncing from './sync.svelte';
@@ -188,11 +188,15 @@ describe('a page that shows Ann, in a browser where Bob is signed in', () => {
   it('sends no second request of a call as Bob', async () => {
     host.noDeleteFunction = true;
     const bobs = host.rowsOf(BOB);
-    host.after = { request: 'DELETE preferences', run: () => host.otherTab(sessionOf(BOB)) };
+    host.after = { request: 'DELETE lesson_lists', run: () => host.otherTab(sessionOf(BOB)) };
     host.sent = [];
-    expect((await caught(syncing.deleteMyData()))?.message).toBe(NOT_SENT);
-    expect(host.sent).toEqual(['POST rpc/delete_my_data as Ann', 'DELETE preferences as Ann']);
+    // The words say what was done before it stopped.
+    expect((await caught(syncing.deleteMyData()))?.message).toBe(
+      `Deleted so far: your lesson lists. ${NOT_SENT}`,
+    );
+    expect(host.sent).toEqual(['POST rpc/delete_my_data as Ann', 'DELETE lesson_lists as Ann']);
     expect(host.rowsOf(BOB)).toEqual(bobs);
+    expect(host.rowsOf(ANN)).toMatchObject({ lesson_lists: [], saved_examples: [{}] });
   });
 
   it('writes no merge of Ann’s into Bob’s account when he signs in after the read', async () => {
@@ -248,9 +252,7 @@ describe('the page hears of Bob while Ann’s press is on its way', () => {
     // Nothing at all went out: his sync was not stopped and started again either.
     expect(host.sent).toEqual([]);
     expect(host.rowsOf(ANN)).toEqual(ann);
-    // Bob's preferences are not compared: signing in merges this browser's settings into the
-    // account, as it always has.
-    expect({ ...host.rowsOf(BOB), preferences: bob.preferences }).toEqual(bob);
+    expect(host.rowsOf(BOB)).toEqual(bob);
     expect([accounts.account.user?.id, syncing.sync.status]).toEqual([BOB, 'saved']);
   });
 
@@ -268,10 +270,12 @@ describe('the page hears of Bob while Ann’s press is on its way', () => {
 
   it('Bob arriving as Ann’s delete is refused: his sync runs, not hers', async () => {
     host.noDeleteFunction = true;
-    host.after = { request: 'DELETE preferences', run: bobArrives };
+    host.after = { request: 'DELETE saved_examples', run: bobArrives };
     syncing.sync.userChanged(person(ANN));
     await syncing.sync.idle();
-    expect((await caught(deleteAs(person(ANN))))?.message).toBe(NOT_SENT);
+    expect((await caught(deleteAs(person(ANN))))?.message).toBe(
+      `Deleted so far: your lesson lists and your saved examples. ${NOT_SENT}`,
+    );
     await syncing.sync.idle();
     host.sent = [];
     await syncing.sync.refresh(true);
@@ -296,6 +300,78 @@ describe('the page hears of Bob while Ann’s press is on its way', () => {
     await anns()();
     expect(accounts.account.user?.id).toBe(BOB);
     expect(asked).toEqual([ANN]);
+  });
+
+  /** The account service, still loading: the first thing the page hears once it has is Bob. */
+  function serviceLoading() {
+    const asked: string[] = [];
+    accounts.useBackendForTests({
+      ...raw,
+      forPerson: (id) => {
+        asked.push(id);
+        return raw.forPerson(id);
+      },
+      onUserChange: (listener) => {
+        listener(person(BOB));
+        return () => {};
+      },
+    });
+    accounts.account.user = person(ANN);
+    return asked;
+  }
+
+  it('a list Ann opens while the service loads is looked for as her', async () => {
+    const asked = serviceLoading();
+    expect((await openPlayList(annsList, true)).title).toBe('Class');
+    expect(accounts.account.user?.id).toBe(BOB);
+    expect(asked).toEqual([ANN]);
+    expect(host.sent).toContain('GET lesson_lists as Ann');
+  });
+
+  it('a copy Ann asks for while the service loads is hers, and so is the record of it', async () => {
+    const asked = serviceLoading();
+    const items = [{ key: 'k', title: 'k', savedAt: '', example: EXAMPLE }];
+    expect(await copyToAccountOf(ANN, items)).toEqual({ copied: 1, left: 0, error: null });
+    expect(accounts.account.user?.id).toBe(BOB);
+    expect(asked).toEqual([ANN]);
+    expect([notYetCopied(ANN, items), notYetCopied(BOB, items)]).toEqual([[], items]);
+  });
+
+  it('the profile made sure of at a check is not asked for as whoever came next', async () => {
+    host.after = { request: 'GET auth/v1/user', run: () => host.otherTab(sessionOf(BOB)) };
+    host.sent = [];
+    expect((await raw.currentUser())?.id).toBe(ANN);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(host.sent).toEqual(['GET auth/v1/user as Ann']);
+    // Ann was not marked as done: the next check asks, as her.
+    host.otherTab(sessionOf(ANN));
+    await raw.currentUser();
+    await vi.waitFor(() => expect(host.sent).toContain('POST rpc/ensure_profile as Ann'));
+  });
+
+  it('nor when they come between its two looks at the session', async () => {
+    const read = host.storage.getItem;
+    let sent = 0;
+    for (let nth = 1; nth <= 10; nth++) {
+      localStorage.clear();
+      host.otherTab(sessionOf(ANN));
+      host.sent = [];
+      let reads = 0;
+      host.storage.getItem = (k) => {
+        const value = read(k);
+        if (k === SESSION_KEY && ++reads === nth) host.otherTab(sessionOf(BOB));
+        return value;
+      };
+      await raw.currentUser().catch(() => null);
+      await new Promise((r) => setTimeout(r, 30));
+      host.storage.getItem = read;
+      const asked = host.sent.filter((s) => s.includes('ensure_profile'));
+      // Whoever the check found may be Bob; then it is his profile, asked for as him.
+      if (host.sent[0] === 'GET auth/v1/user as Ann')
+        expect(asked.filter((s) => s.endsWith('as Bob'))).toEqual([]);
+      sent += asked.length;
+    }
+    expect(sent).toBeGreaterThan(0);
   });
 
   it('a sync of Ann’s that is waiting for the service stays hers', async () => {

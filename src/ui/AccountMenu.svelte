@@ -11,6 +11,7 @@
     dropHeldCode,
     sendSignInLink,
     signInWithCode,
+    nameOf,
     signOut,
   } from '../account/account.svelte';
   import { asAccountError, type AccountUser } from '../account/backend';
@@ -288,13 +289,14 @@
   let keepButton: HTMLButtonElement | undefined = $state();
   let closeButton: HTMLButtonElement | undefined = $state();
   let deleting = $state(false);
-  let deleted = $state(false);
+  /** What the dialog says once it is done; empty until then. */
+  let deleted = $state('');
   let deleteProblem = $state('');
   /** Whose data the open question is about: the reader the page showed as it opened. */
   let deleteFor = $state.raw<AccountUser | null>(null);
 
   async function askDelete() {
-    deleted = false;
+    deleted = '';
     deleteProblem = '';
     deleteFor = account.user;
     if (menu) menu.open = false;
@@ -308,7 +310,12 @@
     deleteProblem = '';
     try {
       await deleteMyData(deleteFor);
-      deleted = true;
+      const other = account.user;
+      deleted =
+        `The StepWise data of ${nameOf(deleteFor!)} is deleted, ` +
+        (other
+          ? `and that account is no longer signed in here. ${nameOf(other)} has signed in since, and nothing of theirs was deleted.`
+          : 'and that account is signed out here.');
       await tick();
       closeButton?.focus();
     } catch (err) {
@@ -320,9 +327,10 @@
 
   async function deleteClosed() {
     if (!deleted) return;
-    // The menu that opened it is gone (signed out): put focus on Sign in.
+    // The menu that opened it is gone (signed out): put focus on Sign in. With somebody else
+    // signed in, on their menu.
     await tick();
-    signInButton?.focus();
+    (signInButton ?? accountSummary)?.focus();
   }
 
   // An emailed link for another account came back while someone is signed in here.
@@ -523,9 +531,9 @@
   <div class="box">
     <h2 id="delete-title">Delete my StepWise data</h2>
     {#if deleted}
-      <p role="status"><strong>Your StepWise data is deleted, and you are signed out.</strong></p>
+      <p role="status"><strong class="email">{deleted}</strong></p>
       <p>
-        Your account itself is shared with other HintWise apps, so it stays. To delete it too, email
+        The account itself is shared with other HintWise apps, so it stays. To delete it too, email
         <a href="mailto:builder@hintwise.org">builder@hintwise.org</a>.
       </p>
       <div class="actions">
@@ -536,7 +544,7 @@
     {:else}
       <p>
         This deletes, for good, the rows StepWise keeps in your account,
-        <strong class="email">{deleteFor?.email ?? deleteFor?.id}</strong>:
+        <strong class="email">{deleteFor ? nameOf(deleteFor) : ''}</strong>:
       </p>
       <ul>
         <li>your saved examples;</li>

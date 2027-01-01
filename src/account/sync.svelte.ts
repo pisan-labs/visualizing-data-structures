@@ -1,7 +1,8 @@
 /**
  * Preferences and progress follow a signed-in reader's account (app_stepwise.preferences, one
- * row per account). On sign-in the account's copy is read, merged with this browser's, shown,
- * and written back; after that each change here is written back a few seconds later. Nothing
+ * row per account). On sign-in the account's copy is read, merged with the one this browser keeps
+ * for that reader (../ui/own-copy.ts: what was done here before anyone signed in goes to the first
+ * who does; nobody gets another reader's), shown, and written back; after that each change here is written back a few seconds later. Nothing
  * waits for it, and a write that fails leaves the change in the browser, where the next sync
  * finds it. Signed out, or with accounts off, nothing here runs and nothing is sent.
  *
@@ -11,9 +12,25 @@
  * (./sync-merge.ts) keeps the later of every setting, lesson, check and practice try, every copy
  * ends up the same.
  */
-import { applyPrefs, clearPrefs, onPrefChange, storedPrefs } from '../ui/state.svelte';
+import { PROGRESS_KEY } from '../progress/progress';
+import {
+  applySeen,
+  clearSeen,
+  LAST_RELEASE_KEY,
+  onSeenChange,
+  seen,
+  showSeenOfCopy,
+} from '../ui/new-since.svelte';
+import { holdCopyOf, holdsCopyOf, removeFromCopyOf } from '../ui/own-copy';
 import { progress } from '../ui/progress.svelte';
-import { applySeen, clearSeen, onSeenChange, seen } from '../ui/new-since.svelte';
+import {
+  applyPrefs,
+  clearPrefs,
+  onPrefChange,
+  PREF_STORAGE_KEYS,
+  showPrefsOfCopy,
+  storedPrefs,
+} from '../ui/state.svelte';
 import { account, connectAs, onAccountUser, signOut, startupChecked } from './account.svelte';
 import {
   AccountError,
@@ -38,6 +55,8 @@ import {
 
 /** This browser's side: its copy, and taking the merged one. */
 export interface LocalCopy {
+  /** From here on, read and apply are about this person's copy. Left out where there is only one. */
+  hold?(userId: string): void;
   read(): Synced;
   /** Show and store the merged copy (only what changed needs doing). */
   apply(merged: Synced, before: Synced): void;
@@ -89,6 +108,8 @@ export class AccountSync {
     this.stop();
     this.userId = id;
     if (!id) return;
+    // Before anything is read: the copy of somebody else who was here is not theirs.
+    this.local.hold?.(id);
     this.status = 'syncing';
     void this.run();
   }
@@ -236,6 +257,12 @@ export class AccountSync {
 
 /** This browser's copy, as the app keeps it: src/ui/state.svelte.ts, progress and new-since. */
 const browserCopy: LocalCopy = {
+  hold(userId) {
+    if (!holdCopyOf(userId)) return;
+    showPrefsOfCopy();
+    progress.showCopy();
+    showSeenOfCopy();
+  },
   read() {
     // A setting stored before times were kept counts as older than any choice made since.
     const raw: Record<string, { value: unknown; at: string }> = {};
@@ -284,8 +311,9 @@ export async function accountSettled(): Promise<void> {
 
 /**
  * "Delete my StepWise data": the reader's rows in app_stepwise (saved examples, preferences,
- * lesson lists), then this browser's copies of what the account keeps (settings, progress, the
- * last release seen), then sign out here. Throws AccountError, and then nothing has changed.
+ * lesson lists), then this browser's copy of what the account keeps (settings, progress, the
+ * last release seen), then sign them out here. Throws AccountError, and then nothing here has
+ * changed.
  * `user` is the reader the question named: nobody else's data is deleted, whoever is signed in by
  * the time they say yes.
  */
@@ -303,10 +331,16 @@ export async function deleteMyData(user: AccountUser | null = account.user): Pro
     sync.userChanged(account.user);
     throw asAccountError(e);
   }
-  clearPrefs();
-  progress.clear();
-  clearSeen();
+  if (holdsCopyOf(user.id)) {
+    clearPrefs();
+    progress.clear();
+    clearSeen();
+  } else {
+    // The page has moved on to somebody else, whose copy it shows.
+    removeFromCopyOf(user.id, [...PREF_STORAGE_KEYS, PROGRESS_KEY, LAST_RELEASE_KEY]);
+  }
   forgetCopied(user.id);
-  // Somebody else who signed in meanwhile stays signed in.
+  // Somebody else who signed in meanwhile stays signed in, whether the page has heard of them
+  // (then there is nothing left to do) or not (then signOut finds them).
   if (account.user?.id === user.id) await signOut(false);
 }

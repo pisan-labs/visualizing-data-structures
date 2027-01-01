@@ -1063,9 +1063,9 @@ describe('Supabase adapter (no network)', () => {
     await old.backend.deleteMyData();
     const deletes = old.seen.filter((r) => r.method === 'DELETE');
     expect(deletes.map((r) => r.url.pathname)).toEqual([
-      '/rest/v1/preferences',
       '/rest/v1/lesson_lists',
       '/rest/v1/saved_examples',
+      '/rest/v1/preferences',
     ]);
     for (const d of deletes) expect(d.url.searchParams.get('owner')).toBe(`eq.${userId}`);
   });

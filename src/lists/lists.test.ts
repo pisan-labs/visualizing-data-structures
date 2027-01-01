@@ -7,6 +7,7 @@ import {
   LIST_MESSAGES,
   listError,
   listTitle,
+  madeButNotAdded,
   MAX_LIST_ITEMS,
   MAX_LISTS,
   toPlayList,
@@ -604,5 +605,20 @@ describe('Supabase adapter for lists (no network)', () => {
     const down = setup(() => 'network');
     await expect(down.backend.listLessonLists()).rejects.toThrow(MESSAGES.unreachable);
     await expect(down.backend.readSharedLessonList(ID)).rejects.toThrow(MESSAGES.unreachable);
+  });
+});
+
+describe('a list made, and the example not added', () => {
+  it.each([
+    ['moved', 'and it is empty'],
+    ['expired', 'and it is empty'],
+    ['full', 'and it is empty'],
+    // No clear answer: the example may have gone in all the same.
+    ['unreachable', 'but the example may not be in it'],
+    ['other', 'but the example may not be in it'],
+  ] as const)('%s', (kind, words) => {
+    expect(madeButNotAdded({ title: 'Week 1' }, new AccountError(kind))).toBe(
+      `The list "Week 1" was made, ${words}. ${MESSAGES[kind]}`,
+    );
   });
 });

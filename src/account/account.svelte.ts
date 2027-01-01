@@ -326,16 +326,31 @@ export async function continueWithGoogle(): Promise<void> {
   await b.signInWithGoogle(here());
 }
 
+/** How the page names a person: their address, or their id when there is none. */
+export const nameOf = (user: AccountUser): string => user.email ?? user.id;
+
+/**
+ * Sign out the reader the page shows. When another tab has signed somebody else in meanwhile, that
+ * person stays signed in, and the page shows them from here on.
+ */
 export async function signOut(say = true): Promise<void> {
+  // Who pressed: the page may hear of somebody else while it waits.
+  const leaving = account.user;
+  let staying: AccountUser | null = null;
   try {
-    await (await connect()).signOut();
+    staying = await (await connect()).signOut(leaving?.id);
   } catch (e) {
     notify(asAccountError(e).message, 'error');
     return;
   } finally {
-    setUser(null);
+    setUser(staying);
   }
-  if (say) notify('Signed out. The examples in your account are there when you sign in again.');
+  if (!say) return;
+  if (staying && leaving)
+    notify(
+      `${nameOf(leaving)} was no longer signed in here: ${nameOf(staying)} has signed in since, and stays signed in.`,
+    );
+  else notify('Signed out. The examples in your account are there when you sign in again.');
 }
 
 /** The example a #saved=<id> link names. Throws AccountError with a message for the reader. */

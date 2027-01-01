@@ -46,7 +46,10 @@ export function createFakeHost() {
 
   const host = {
     tables,
-    /** Every request for a table or a function, as "POST saved_examples as Ann". */
+    /**
+     * Every request for a table or a function, as "POST saved_examples as Ann", and Auth's for the
+     * person signed in ("POST auth/v1/logout as Ann").
+     */
     sent: [] as string[],
     /** The browser's storage, which its tabs share. */
     storage: {
@@ -95,12 +98,15 @@ export function createFakeHost() {
         host.duringRefresh?.();
         return json(sessionOf(id));
       }
-      if (!url.pathname.startsWith('/rest/v1/')) return json({}, 404);
-      const path = url.pathname.slice('/rest/v1/'.length);
+      const auth = url.pathname === '/auth/v1/user' || url.pathname === '/auth/v1/logout';
+      if (!auth && !url.pathname.startsWith('/rest/v1/')) return json({}, 404);
+      const path = url.pathname.replace(/^\/(rest\/v1\/|(?=auth))/, '');
       const me = subject(new Headers(init.headers).get('authorization'));
       const request = `${method} ${path}`;
       host.sent.push(`${request} as ${nameOf(me)}`);
-      const answer = answerRest(path, method, url, body, me, new Headers(init.headers));
+      const answer = auth
+        ? json(me ? sessionOf(me).user : {}, me ? 200 : 401)
+        : answerRest(path, method, url, body, me, new Headers(init.headers));
       if (host.after?.request === request) {
         const { run } = host.after;
         host.after = null;

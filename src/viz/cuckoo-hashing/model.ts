@@ -35,7 +35,7 @@ type Level = 1 | 2 | 3;
 type Side = 0 | 1;
 
 export const defaults: CuckooSettings = { m: 11 };
-/** The tables never grow past this; a rehash that would is refused. */
+/** The tables never grow past this; an insert that would need more is refused and undone. */
 export const MAX_M = 97;
 /** A safety net: the cycle rule always stops a walk long before this. */
 const MAX_KICKS = 1000;
@@ -219,27 +219,36 @@ const insert: Op = {
       2,
       [mark('arg-box', 'error')],
     );
-    return yield* rehash(c, left);
+    const grown = yield* rehash(c, left);
+    if (grown) return grown;
+    // Refused: back to the tables from before the insert. Nothing writes into a state's arrays
+    // (`put` copies them), so s0 still holds them. Only the uid stays used.
+    c.s = { ...s0, nextUid: c.s.nextUid };
+    c.extra = { hand: { text: String(k), error: true } };
+    c.vars = { k, kicks: c.vars.kicks! };
+    yield step(
+      c,
+      `The tables cannot grow past ${MAX_M} slots each, so ${k} is left out. The tables are unchanged: m = ${m}, and every key is back where it was.`,
+      ['ins.rehash'],
+      1,
+      [mark('arg-box', 'error')],
+    );
+    return c.s;
   },
 };
 
-function* rehash(c: Ctx, left: Cell): Generator<CStep, S, void> {
+/**
+ * Put every key into bigger tables, growing again after each cycle. Returns null when the next
+ * size would pass MAX_M; the caller then undoes the insert. Keys from 0 to 999 do get there once
+ * the tables hold enough of them: for a large m, ⌊k/m⌋ is small, so h2 uses only the first few
+ * slots of T2 and growing hardly helps.
+ */
+function* rehash(c: Ctx, left: Cell): Generator<CStep, S | null, void> {
   const keys = collect(c.s, left);
   let m = c.s.m;
   for (;;) {
     const grown = nextPrime(m + 1);
-    if (grown > MAX_M) {
-      // Give up: leave the key out. (Never reached with keys up to 999 and m ≤ 13.)
-      c.extra.hand = { text: String(left.key), error: true };
-      yield step(
-        c,
-        `The tables cannot grow past ${MAX_M}, so ${left.key} is left out.`,
-        ['ins.rehash'],
-        1,
-        [mark('arg-box', 'error')],
-      );
-      return c.s;
-    }
+    if (grown > MAX_M) return null;
     m = grown;
     c.s = {
       m,

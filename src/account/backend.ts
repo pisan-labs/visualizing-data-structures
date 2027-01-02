@@ -92,35 +92,17 @@ export interface AccountPreferences {
 
 export type PreferencesFields = Omit<AccountPreferences, 'updatedAt'>;
 
-/** Lesson lists (./lists.ts) are part of the same service. */
-export interface AccountBackend extends LessonListBackend {
-  /**
-   * Ask the platform to email a 6-digit sign-in code and a link that brings the reader back to
-   * `returnTo` (an address without query or hash). `turnstileToken` answers a challenge. Throws
-   * AccountError with the service's own message when it refuses.
-   */
-  sendSignInLink(email: string, returnTo: string, turnstileToken?: string): Promise<LinkAnswer>;
-  /**
-   * Check a typed code (6 digits) for `email`, with this browser's id. Throws AccountError: no
-   * answer ('unreachable'), or the service's own message.
-   */
-  checkSignInCode(email: string, code: string): Promise<CodeAnswer>;
-  /** Leave for Google's sign-in page, which comes back to `returnTo`. */
-  signInWithGoogle(returnTo: string): Promise<void>;
-  /** Finish a sign-in that came back in the address. */
-  completeSignIn(ret: AuthReturn): Promise<AccountUser>;
-  signOut(): Promise<void>;
-  /** The signed-in reader, or null. */
-  currentUser(): Promise<AccountUser | null>;
-  /** Called when the reader signs in or out, here or in another tab. Returns an unsubscribe. */
-  onUserChange(listener: (user: AccountUser | null) => void): () => void;
+/**
+ * The calls that read or change one person's rows. From `AccountBackend.forPerson(id)` they are
+ * sent only while this browser's session is that person's; otherwise nothing is sent and they
+ * throw AccountError('moved').
+ */
+export interface PersonBackend extends Omit<LessonListBackend, 'readSharedLessonList'> {
   /** This reader's examples for one page, most recently changed first. */
   listExamples(viz: string): Promise<AccountExample[]>;
   createExample(input: NewAccountExample): Promise<AccountExample>;
   updateExample(id: string, patch: AccountExamplePatch): Promise<AccountExample>;
   deleteExample(id: string): Promise<void>;
-  /** A shared example, signed in or not; null when it is missing, private or deleted. */
-  readSharedExample(id: string): Promise<SharedExample | null>;
   /** This reader's preferences row, or null when there is none yet. */
   readPreferences(): Promise<AccountPreferences | null>;
   /**
@@ -139,10 +121,47 @@ export interface AccountBackend extends LessonListBackend {
   deleteMyData(): Promise<void>;
 }
 
+/**
+ * The whole service; lesson lists (./lists.ts) are part of it. Its own PersonBackend calls act
+ * for whoever is signed in as each one starts. The page shows one person, so what is done for
+ * them goes through `forPerson` (connectAs in ./account.svelte.ts).
+ */
+export interface AccountBackend extends PersonBackend, LessonListBackend {
+  /** The calls of one person, by id: the one the page shows. */
+  forPerson(personId: string): PersonBackend;
+  /**
+   * Ask the platform to email a 6-digit sign-in code and a link that brings the reader back to
+   * `returnTo` (an address without query or hash). `turnstileToken` answers a challenge. Throws
+   * AccountError with the service's own message when it refuses.
+   */
+  sendSignInLink(email: string, returnTo: string, turnstileToken?: string): Promise<LinkAnswer>;
+  /**
+   * Check a typed code (6 digits) for `email`, with this browser's id. Throws AccountError: no
+   * answer ('unreachable'), or the service's own message.
+   */
+  checkSignInCode(email: string, code: string): Promise<CodeAnswer>;
+  /** Leave for Google's sign-in page, which comes back to `returnTo`. */
+  signInWithGoogle(returnTo: string): Promise<void>;
+  /** Finish a sign-in that came back in the address. */
+  completeSignIn(ret: AuthReturn): Promise<AccountUser>;
+  /**
+   * Sign out in this browser. With a person's id, only them: when somebody else is signed in by
+   * now, nothing is sent and nothing ends, and the answer is who that is (otherwise null).
+   */
+  signOut(personId?: string): Promise<AccountUser | null>;
+  /** The signed-in reader, or null. */
+  currentUser(): Promise<AccountUser | null>;
+  /** Called when the reader signs in or out, here or in another tab. Returns an unsubscribe. */
+  onUserChange(listener: (user: AccountUser | null) => void): () => void;
+  /** A shared example, signed in or not; null when it is missing, private or deleted. */
+  readSharedExample(id: string): Promise<SharedExample | null>;
+}
+
 export type AccountErrorKind =
   | 'off'
   | 'unreachable'
   | 'expired'
+  | 'moved'
   | 'rate'
   | 'email'
   | 'link'
@@ -158,6 +177,9 @@ export const MESSAGES: Record<AccountErrorKind, string> = {
   unreachable:
     'Could not reach the account server. Try again in a minute; the rest of the page still works.',
   expired: 'Your sign-in has expired. Sign in again.',
+  // Never "reload": the page would then be the other person's, and so would the next press.
+  moved:
+    'This browser could not confirm the sign-in for this account, so the request was not sent. Someone else may have signed in here. Copy anything you have not saved, then open StepWise in a new tab to see which account is signed in before you try again.',
   rate: 'Too many sign-in emails right now. Try Google, or wait a minute and try again.',
   email: 'That email address does not look right.',
   link: 'That sign-in link has expired or was already used. Ask for a new one.',

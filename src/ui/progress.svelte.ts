@@ -1,5 +1,5 @@
 import { listeners } from '../engine/listeners';
-import { readJson, removeJson, writeJson } from '../engine/storage';
+import { readJson, writeJson } from '../engine/storage';
 import {
   emptyProgress,
   mergeProgress,
@@ -9,10 +9,11 @@ import {
   resetProgress,
   type Progress,
 } from '../progress/progress';
+import { copyKey } from './own-copy';
 
 export { now };
 
-const stored = (): Progress => parseProgress(readJson<unknown>(PROGRESS_KEY, null));
+const stored = (): Progress => parseProgress(readJson<unknown>(copyKey(PROGRESS_KEY), null));
 
 /**
  * The reader's progress (src/progress/progress.ts), shared by the pages and the catalog. Each
@@ -22,6 +23,21 @@ const stored = (): Progress => parseProgress(readJson<unknown>(PROGRESS_KEY, nul
 class ProgressStore {
   current = $state.raw<Progress>(typeof localStorage === 'undefined' ? emptyProgress() : stored());
   private changes = listeners();
+  /** Whether the browser stored the last change (false: its storage is full or blocked). */
+  isStored = true;
+
+  private keep(next: Progress): void {
+    this.current = next;
+    this.isStored = writeJson(copyKey(PROGRESS_KEY), next);
+  }
+
+  /**
+   * What the copy this page holds has in storage, which another tab may have given to an account
+   * and emptied; what could not be stored is known to this page only.
+   */
+  get inStorage(): Progress {
+    return this.isStored ? stored() : mergeProgress(this.current, stored());
+  }
 
   /** Called after the reader's own changes here (the account sync writes them back). */
   onChange(listener: () => void): () => void {
@@ -30,35 +46,44 @@ class ProgressStore {
 
   update(change: (p: Progress) => Progress): void {
     const next = change(mergeProgress(this.current, stored()));
-    this.current = next;
-    writeJson(PROGRESS_KEY, next);
+    this.keep(next);
     this.changes.emit();
   }
 
   /** "Reset my progress": empty here, and a reset time that empties other copies when merged. */
   reset(): void {
     const next = resetProgress(now());
-    this.current = next;
-    writeJson(PROGRESS_KEY, next);
+    this.keep(next);
     this.changes.emit();
   }
 
   /** Merge in another copy (the account's). Not a change of the reader's, so nobody is told. */
   mergeIn(other: Progress): void {
     const next = mergeProgress(mergeProgress(this.current, stored()), other);
-    this.current = next;
-    writeJson(PROGRESS_KEY, next);
+    this.keep(next);
   }
 
-  /** Forget the progress kept here ("Delete my StepWise data"): nothing, and no reset time. */
-  clear(): void {
-    this.current = emptyProgress();
-    removeJson(PROGRESS_KEY);
+  /** The page holds another copy now (./own-copy.ts): show that one, and only that. */
+  showCopy(): void {
+    this.isStored = true;
+    this.current = stored();
   }
 
-  /** Another tab wrote: take its changes. */
+  /**
+   * The same copy, read again after a time in which this page heard nothing. Everything done here
+   * is in storage, except what could not be stored, so nothing else of what was shown stays.
+   */
+  showCopyAgain(): void {
+    this.current = this.inStorage;
+  }
+
+  /**
+   * Another tab wrote: take its changes. When it removed the progress (nobody's joined somebody's
+   * account, or the data was deleted), it is gone here too, or the next change would bring it back.
+   */
   reload(): void {
-    this.current = mergeProgress(this.current, stored());
+    const gone = readJson<unknown>(copyKey(PROGRESS_KEY), null) === null;
+    this.current = gone && this.isStored ? emptyProgress() : mergeProgress(this.current, stored());
   }
 }
 
@@ -66,6 +91,6 @@ export const progress = new ProgressStore();
 
 if (typeof addEventListener === 'function') {
   addEventListener('storage', (e) => {
-    if (e.key === null || e.key === `stepwise:${PROGRESS_KEY}`) progress.reload();
+    if (e.key === null || e.key === `stepwise:${copyKey(PROGRESS_KEY)}`) progress.reload();
   });
 }

@@ -16,16 +16,34 @@ import {
   type AccountUser,
   type AuthReturn,
   type NewAccountExample,
+  type PersonBackend,
   type PreferencesFields,
   type SharedExample,
 } from './backend';
-import { SESSION_KEY, type AccountConfig } from './config';
+import { SESSION_KEY, storedUser, type AccountConfig } from './config';
 import { toAccountError } from './errors';
-import { supabaseLessonLists } from './lists-supabase';
+import { readSharedLessonList, supabaseLessonLists } from './lists-supabase';
 import { browserId, checkSignInCode, requestSignInLink } from './link-service';
+import { personClients, problemWith, type Person } from './person-client';
 
 /** A request that gets no answer in this long counts as unreachable. */
 const TIMEOUT_MS = 15_000;
+/** How long a sign-out waits for the token to be refreshed. */
+const SIGN_OUT_WAIT_MS = 4000;
+/** How often, and how long apart, the storage is looked at after news of a change. */
+const LOOKS = 20;
+const LOOK_PAUSE_MS = 50;
+
+/** Whether localStorage takes a write, as supabase-js asks it when it starts. */
+function canStore(): boolean {
+  try {
+    localStorage.setItem('stepwise:can-store', '1');
+    localStorage.removeItem('stepwise:can-store');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const COLUMNS = 'id, viz, title, notes, example, shared, created_at, updated_at';
 
@@ -92,6 +110,10 @@ function fetchWithTimeout(base: typeof fetch): typeof fetch {
 }
 
 export interface SupabaseOptions {
+  /** For tests: the pause between two looks for a person's session (./person-client.ts). */
+  pauseMs?: number;
+  /** For tests: how long a sign-out waits for a token that has run out. */
+  signOutWaitMs?: number;
   /** For tests: answer requests without a network. */
   fetch?: typeof fetch;
   /** For tests: keep the session somewhere other than localStorage. */
@@ -102,6 +124,15 @@ export interface SupabaseOptions {
   };
 }
 
+/** Run an account call; anything it throws becomes an AccountError. */
+async function guard<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    throw toAccountError(e);
+  }
+}
+
 /** Accounts whose HintWise profile this browser has made sure of (platform.ensure_profile). */
 const PROFILES = 'account-profiles';
 
@@ -110,6 +141,7 @@ export function createSupabaseBackend(
   options: SupabaseOptions = {},
 ): AccountBackend {
   const baseFetch: typeof fetch = options.fetch ?? ((...a) => fetch(...a));
+  // For signing in and out, and for whose session this browser holds: never for anyone's rows.
   const client = createClient(config.url, config.anonKey, {
     auth: {
       flowType: 'pkce',
@@ -122,28 +154,9 @@ export function createSupabaseBackend(
       storageKey: SESSION_KEY,
       ...(options.storage ? { storage: options.storage } : {}),
     },
-    db: { schema: 'app_stepwise' },
     global: { fetch: fetchWithTimeout(baseFetch) },
   });
-  const table = () => client.from('saved_examples');
-  const preferences = () => client.from('preferences');
-
-  /** Run an account call; anything it throws becomes an AccountError. */
-  async function guard<T>(work: () => Promise<T>): Promise<T> {
-    try {
-      return await work();
-    } catch (e) {
-      throw toAccountError(e);
-    }
-  }
-
-  async function userId(): Promise<string> {
-    const { data, error } = await client.auth.getSession();
-    if (error) throw toAccountError(error);
-    const id = data.session?.user.id;
-    if (!id) throw new AccountError('expired');
-    return id;
-  }
+  const people = personClients(client, config, fetchWithTimeout(baseFetch), options.pauseMs);
 
   /**
    * Make sure the shared HintWise profile exists, once per account in this browser. Best
@@ -153,9 +166,9 @@ export function createSupabaseBackend(
     if (!user) return;
     const done = readJson<string[]>(PROFILES, []);
     if (Array.isArray(done) && done.includes(user.id)) return;
-    client
-      .schema('platform')
-      .rpc('ensure_profile')
+    people
+      .forPerson(user.id)
+      .then((own) => own.schema('platform').rpc('ensure_profile'))
       .then(
         ({ error }) => {
           if (!error) writeJson(PROFILES, [...(Array.isArray(done) ? done : []), user.id]);
@@ -164,9 +177,34 @@ export function createSupabaseBackend(
       );
   }
 
+  const sessionStore = () => options.storage ?? localStorage;
+  /** The session as stored, its token perhaps run out. */
+  function storedSession(): Session | null {
+    try {
+      const session = JSON.parse(sessionStore().getItem(SESSION_KEY) ?? 'null') as Session | null;
+      return session?.user ? session : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * supabase-js keeps the session in memory when it cannot write to localStorage as it starts.
+   * What is stored then says nothing about this page.
+   */
+  const inStorage = canStore();
+  /** Whose session is stored; undefined when that cannot be told. */
+  const whoIsStored = () => (inStorage ? storedUser(sessionStore) : undefined);
+
   const sessionUser = (session: Session | null): AccountUser | null => toUser(session?.user);
 
   return {
+    ...personBackend(async () => {
+      const id = await people.whoever();
+      return { id, client: await people.forPerson(id) };
+    }),
+    forPerson: (id) => personBackend(async () => ({ id, client: await people.forPerson(id) })),
+
     sendSignInLink: (email, returnTo, turnstileToken) =>
       guard(() =>
         requestSignInLink(
@@ -228,42 +266,107 @@ export function createSupabaseBackend(
         return user;
       }),
 
-    signOut: () =>
+    signOut: (personId) =>
       guard(async () => {
+        // Whoever is stored is who would be signed out: make sure it is the one who asked.
+        // A token that has run out is refreshed first, which takes 25 seconds to fail with no
+        // network: wait a little, then go by what is stored.
+        const look = await Promise.race([
+          client.auth.getSession(),
+          new Promise<null>((r) => setTimeout(r, options.signOutWaitMs ?? SIGN_OUT_WAIT_MS, null)),
+        ]);
+        const answered = look !== null && !look.error;
+        const session = answered ? look.data.session : storedSession();
+        const problem = session && personId ? problemWith(session, personId) : null;
+        if (problem) {
+          if (session!.user.id === personId) throw new AccountError(problem);
+          return sessionUser(session);
+        }
+        // supabase-js keeps a session it cannot refresh, also on signing out. Take it away first;
+        // it then has no token to tell the server with, and ends the session here.
+        if (!answered && session) sessionStore().removeItem(SESSION_KEY);
         // Only this site in this browser: a global sign-out would end every HintWise app's
         // session. supabase-js forgets the session here even when the server cannot be told.
         await client.auth.signOut({ scope: 'local' });
+        return null;
       }),
 
     currentUser: () =>
       guard(async () => {
         const { data } = await client.auth.getSession();
-        if (!data.session) return null;
+        // None that can be used: it is over, and supabase-js has removed it; or its token has run
+        // out and could not be renewed for want of a connection, and it is still stored. Then
+        // that person is still signed in here, and the page shows them.
+        if (!data.session) return whoIsStored() ?? null;
         // Ask the server whether the session still holds. If it cannot be reached, trust the
         // stored one: the reader stays signed in and each call says when it fails.
         const { data: fresh, error } = await client.auth.getUser();
         if (error) {
-          if (toAccountError(error).kind === 'unreachable') return sessionUser(data.session);
+          if (toAccountError(error).kind === 'unreachable') {
+            // As it is by now: another tab may have signed them out while this waited.
+            const stored = whoIsStored();
+            return stored === undefined ? sessionUser(data.session) : stored;
+          }
           await client.auth.signOut({ scope: 'local' });
           return null;
         }
         const user = toUser(fresh.user);
+        // The stored session decides whom the page shows.
+        const stored = whoIsStored();
+        if (stored !== undefined && stored?.id !== user?.id) return stored;
         ensureProfile(user);
         return user;
       }),
 
     onUserChange(listener) {
+      // The stored session decides whom the page shows: what supabase-js says is passed on once the
+      // storage agrees (it may take a moment), and otherwise whoever is stored.
+      let latest = 0;
+      async function pass(said: AccountUser | null, turn: number) {
+        for (let look = 1; ; look++) {
+          const stored = whoIsStored();
+          if (stored === undefined || stored?.id === said?.id) return listener(said);
+          if (look === LOOKS) {
+            // Nobody, it says, though a session is kept that could not be renewed: that is no news.
+            if (said) listener(stored);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, options.pauseMs ?? LOOK_PAUSE_MS));
+          if (turn !== latest) return;
+        }
+      }
       const { data } = client.auth.onAuthStateChange((_event, session) => {
+        const turn = ++latest;
         // Callbacks run inside supabase-js's own bookkeeping: hand the change over afterwards.
-        setTimeout(() => listener(sessionUser(session)), 0);
+        setTimeout(() => void pass(sessionUser(session), turn), 0);
       });
       return () => data.subscription.unsubscribe();
     },
 
+    readSharedExample: (id: string) =>
+      guard(async () => {
+        if (!isExampleId(id)) return null;
+        // Readers without an account get no access to the table itself: a function returns a
+        // shared row's content and nothing else.
+        const { data, error, status } = await people
+          .anonymous()
+          .rpc('shared_example', { p_id: id })
+          .maybeSingle();
+        if (error) throw toAccountError(error, status);
+        return (data as SharedExample | null) ?? null;
+      }),
+    readSharedLessonList: (id) => guard(() => readSharedLessonList(people.anonymous(), id)),
+  };
+}
+
+/** The calls on a person's rows. `person` checks, before each call, that the session is theirs. */
+function personBackend(person: () => Promise<Person>): PersonBackend {
+  return {
     listExamples: (viz) =>
       guard(async () => {
-        const owner = await userId();
-        const { data, error, status } = await table()
+        const { id: owner, client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .select(COLUMNS)
           .eq('owner', owner)
           .eq('viz', viz)
@@ -274,8 +377,9 @@ export function createSupabaseBackend(
 
     createExample: (input: NewAccountExample) =>
       guard(async () => {
-        await userId();
-        const { data, error, status } = await table()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .insert({
             viz: input.viz,
             title: input.title,
@@ -292,8 +396,9 @@ export function createSupabaseBackend(
     updateExample: (id: string, patch: AccountExamplePatch) =>
       guard(async () => {
         if (!isExampleId(id)) throw new AccountError('missing');
-        await userId();
-        const { data, error, status } = await table()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
           .update(patch)
           .eq('id', id)
           .select(COLUMNS)
@@ -305,29 +410,22 @@ export function createSupabaseBackend(
     deleteExample: (id: string) =>
       guard(async () => {
         if (!isExampleId(id)) throw new AccountError('missing');
-        await userId();
-        const { data, error, status } = await table().delete().eq('id', id).select('id');
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('saved_examples')
+          .delete()
+          .eq('id', id)
+          .select('id');
         if (error) throw toAccountError(error, status);
         if (!data?.length) throw new AccountError('missing');
       }),
 
-    readSharedExample: (id: string) =>
-      guard(async () => {
-        if (!isExampleId(id)) return null;
-        // Readers without an account get no access to the table itself: a function returns a
-        // shared row's content and nothing else.
-        const { data, error, status } = await client
-          .rpc('shared_example', { p_id: id })
-          .maybeSingle();
-        if (error) throw toAccountError(error, status);
-        return (data as SharedExample | null) ?? null;
-      }),
-
-    ...supabaseLessonLists(client, userId),
+    ...supabaseLessonLists(person),
     readPreferences: () =>
       guard(async () => {
-        const owner = await userId();
-        const { data, error, status } = await preferences()
+        const { id: owner, client } = await person();
+        const { data, error, status } = await client
+          .from('preferences')
           .select(PREF_COLUMNS)
           .eq('owner', owner)
           .maybeSingle();
@@ -337,9 +435,10 @@ export function createSupabaseBackend(
 
     writePreferences: (fields, seen) =>
       guard(async () => {
-        const owner = await userId();
+        const { id: owner, client } = await person();
         if (seen === null) {
-          const { data, error, status } = await preferences()
+          const { data, error, status } = await client
+            .from('preferences')
             .insert({ owner, ...toPrefRow(fields) })
             .select(PREF_COLUMNS)
             .single();
@@ -349,7 +448,8 @@ export function createSupabaseBackend(
           return fromPrefRow(data as PrefRow);
         }
         // Only if the row is still the copy the fields were merged from.
-        const { data, error, status } = await preferences()
+        const { data, error, status } = await client
+          .from('preferences')
           .update(toPrefRow(fields))
           .eq('owner', owner)
           .eq('updated_at', seen)
@@ -361,16 +461,31 @@ export function createSupabaseBackend(
 
     deleteMyData: () =>
       guard(async () => {
-        const owner = await userId();
+        const { id: owner, client } = await person();
         // One call deletes this reader's rows in every app_stepwise table (0002_preferences.sql).
         const { error, status } = await client.rpc('delete_my_data');
         if (!error) return;
         const problem = toAccountError(error, status);
         if (problem.kind !== 'unavailable') throw problem;
         // The database has no delete_my_data yet: delete table by table, skipping missing ones.
-        for (const name of ['preferences', 'lesson_lists', 'saved_examples']) {
+        // One that fails says what is gone already. Preferences go last, because a failed delete
+        // starts the sync again, which would write them back.
+        const gone: string[] = [];
+        for (const [name, words] of [
+          ['lesson_lists', 'your lesson lists'],
+          ['saved_examples', 'your saved examples'],
+          ['preferences', 'your preferences'],
+        ] as const) {
           const { error: e, status: st } = await client.from(name).delete().eq('owner', owner);
-          if (e && toAccountError(e, st).kind !== 'unavailable') throw toAccountError(e, st);
+          if (!e) {
+            gone.push(words);
+            continue;
+          }
+          const why = toAccountError(e, st);
+          if (why.kind === 'unavailable') continue;
+          throw gone.length
+            ? new AccountError(why.kind, `Deleted so far: ${gone.join(' and ')}. ${why.message}`)
+            : why;
         }
       }),
   };

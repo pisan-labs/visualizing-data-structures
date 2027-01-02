@@ -11,9 +11,10 @@
     dropHeldCode,
     sendSignInLink,
     signInWithCode,
+    nameOf,
     signOut,
   } from '../account/account.svelte';
-  import { asAccountError } from '../account/backend';
+  import { asAccountError, type AccountUser } from '../account/backend';
   import { googleG } from '../account/google-g';
   import {
     CODE_LENGTH,
@@ -288,12 +289,16 @@
   let keepButton: HTMLButtonElement | undefined = $state();
   let closeButton: HTMLButtonElement | undefined = $state();
   let deleting = $state(false);
-  let deleted = $state(false);
+  /** What the dialog says once it is done; empty until then. */
+  let deleted = $state('');
   let deleteProblem = $state('');
+  /** Whose data the open question is about: the reader the page showed as it opened. */
+  let deleteFor = $state.raw<AccountUser | null>(null);
 
   async function askDelete() {
-    deleted = false;
+    deleted = '';
     deleteProblem = '';
+    deleteFor = account.user;
     if (menu) menu.open = false;
     deleteDialog?.showModal();
     await tick();
@@ -304,8 +309,13 @@
     deleting = true;
     deleteProblem = '';
     try {
-      await deleteMyData();
-      deleted = true;
+      await deleteMyData(deleteFor);
+      const other = account.user;
+      deleted =
+        `The StepWise data of ${nameOf(deleteFor!)} is deleted, ` +
+        (other
+          ? `and that account is no longer signed in here. ${nameOf(other)} has signed in since, and nothing of theirs was deleted.`
+          : 'and that account is signed out here.');
       await tick();
       closeButton?.focus();
     } catch (err) {
@@ -317,9 +327,10 @@
 
   async function deleteClosed() {
     if (!deleted) return;
-    // The menu that opened it is gone (signed out): put focus on Sign in.
+    // The menu that opened it is gone (signed out): put focus on Sign in. With somebody else
+    // signed in, on their menu.
     await tick();
-    signInButton?.focus();
+    (signInButton ?? accountSummary)?.focus();
   }
 
   // An emailed link for another account came back while someone is signed in here.
@@ -358,9 +369,15 @@
         <p id="notify-note" class="muted small">You can turn this off here at any time.</p>
       </div>
       <div class="actions">
-        <button class="btn small" onclick={() => signOut()}>Sign out</button>
+        <button class="btn small" onclick={() => signOut()} aria-describedby="signout-note"
+          >Sign out</button
+        >
         <button class="btn small danger" onclick={askDelete}>Delete my StepWise data</button>
       </div>
+      <p id="signout-note" class="muted small">
+        While you are signed out, your settings and progress do not show here. They come back when
+        you sign in again.
+      </p>
     </div>
   </details>
 {:else}
@@ -383,6 +400,10 @@
         <button class="btn small" onclick={close}>Close</button>
       </div>
       <p>Keep your examples, settings and progress in an account and use them on any computer.</p>
+      <p class="small">
+        The settings and progress made here while nobody is signed in are added to the account you
+        sign in to.
+      </p>
 
       <!-- Google's branding guidelines: Google's own G, its colours and type, a pill shape. Both
            Gs are in the page and the theme shows one (no shared ids). -->
@@ -520,9 +541,9 @@
   <div class="box">
     <h2 id="delete-title">Delete my StepWise data</h2>
     {#if deleted}
-      <p role="status"><strong>Your StepWise data is deleted, and you are signed out.</strong></p>
+      <p role="status"><strong class="email">{deleted}</strong></p>
       <p>
-        Your account itself is shared with other HintWise apps, so it stays. To delete it too, email
+        The account itself is shared with other HintWise apps, so it stays. To delete it too, email
         <a href="mailto:builder@hintwise.org">builder@hintwise.org</a>.
       </p>
       <div class="actions">
@@ -531,7 +552,10 @@
         >
       </div>
     {:else}
-      <p>This deletes, for good, the rows StepWise keeps in your account:</p>
+      <p>
+        This deletes, for good, the rows StepWise keeps in your account,
+        <strong class="email">{deleteFor ? nameOf(deleteFor) : ''}</strong>:
+      </p>
       <ul>
         <li>your saved examples;</li>
         <li>
@@ -540,9 +564,9 @@
         <li>your lesson lists.</li>
       </ul>
       <p>
-        It also clears this browser's copy of your settings and progress, and signs you out here.
-        Examples saved in this browser only are kept. Sign out on your other computers first, or
-        they save their copy again.
+        It also clears this browser's copy of your settings and progress and the list of pages you
+        opened last, and signs you out here. Examples saved in this browser only are kept. Sign out
+        on your other computers first, or they save their copy again.
       </p>
       <p>
         Your account itself is shared with other HintWise apps and is not deleted here. Deleting it

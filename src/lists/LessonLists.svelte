@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { connectAs } from '../account/account.svelte';
   import { asAccountError } from '../account/backend';
   import { LIST_LIMITS, type LessonList, type LessonListSummary } from '../account/lists';
   import { listHref, vizHref } from '../ui/route';
@@ -15,10 +16,7 @@
   let { userId }: { userId: string } = $props();
 
   // A new shelf for each account.
-  const shelf = $derived.by(() => {
-    void userId;
-    return new ListShelf();
-  });
+  const shelf = $derived(new ListShelf(connectAs(userId)));
   $effect(() => {
     void shelf.refresh();
   });
@@ -76,10 +74,12 @@
     }
     creating = true;
     try {
-      const list = await shelf.create(title);
+      // Whose list it is: the page may show another account once it is made.
+      const mine = shelf;
+      const list = await mine.create(title);
       newTitle = '';
       notify(`Made the list "${name(list)}".`);
-      await open(list);
+      if (mine === shelf) await open(list);
     } catch (err) {
       notify(asAccountError(err).message, 'error');
     } finally {

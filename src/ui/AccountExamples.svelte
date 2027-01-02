@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
-  import { connect } from '../account/account.svelte';
+  import { connectAs } from '../account/account.svelte';
   import { asAccountError, exampleOf, type AccountExample } from '../account/backend';
-  import { copyBrowserExamples, notYetCopied } from '../account/library';
+  import { copyToAccountOf, notYetCopied } from '../account/library';
   import { AccountShelf } from '../account/shelf.svelte';
   import { ExampleError, validateExample } from '../engine/example';
   import type { LibraryItem } from '../engine/storage';
@@ -30,10 +30,9 @@
     browser?: Snippet;
   } = $props();
 
-  // A new list for each page and each account.
-  const shelf = $derived(new AccountShelf(session.def.id));
+  // A new list for each page and each account; it stays that account's.
+  const shelf = $derived(new AccountShelf(session.def.id, connectAs(userId)));
   $effect(() => {
-    void userId;
     void shelf.refresh();
   });
 
@@ -53,7 +52,7 @@
   async function copyToAccount() {
     copying = true;
     try {
-      const { copied, left, error } = await copyBrowserExamples(await connect(), userId, library);
+      const { copied, left, error } = await copyToAccountOf(userId, library);
       const n = (k: number) => `${k} ${k === 1 ? 'example' : 'examples'}`;
       if (error) {
         notify(
@@ -79,12 +78,11 @@
   let linkText = $state('');
   // "Add to list": the reader's lesson lists load when a picker first opens.
   let adding = $state<string | null>(null);
-  let lists = $state.raw<ListShelf | null>(null);
+  const lists = $derived(new ListShelf(connectAs(userId)));
 
   function startAdd(item: AccountExample) {
     editing = null;
     confirming = null;
-    lists ??= new ListShelf();
     adding = adding === item.id ? null : item.id;
   }
 
@@ -285,7 +283,7 @@
               aria-label="Delete {item.title}">Delete</button
             >
           </span>
-          {#if adding === item.id && lists}
+          {#if adding === item.id}
             <AddToList
               shelf={lists}
               exampleId={item.id}

@@ -7,6 +7,7 @@ import {
   LIST_MESSAGES,
   listError,
   listTitle,
+  madeButNotAdded,
   MAX_LIST_ITEMS,
   MAX_LISTS,
   toPlayList,
@@ -15,6 +16,7 @@ import { createSupabaseBackend } from '../account/supabase';
 import { listHref, listsHref, parseLocation, vizHref } from '../ui/route';
 import { forgetPlayList, itemHref, ListPlay, openPlayList } from './player.svelte';
 import { ListShelf } from './shelf.svelte';
+import type { PersonBackend } from '../account/backend';
 
 /** A Storage that lives in memory (Node has no localStorage or sessionStorage). */
 function memoryStorage(): Storage {
@@ -604,5 +606,111 @@ describe('Supabase adapter for lists (no network)', () => {
     const down = setup(() => 'network');
     await expect(down.backend.listLessonLists()).rejects.toThrow(MESSAGES.unreachable);
     await expect(down.backend.readSharedLessonList(ID)).rejects.toThrow(MESSAGES.unreachable);
+  });
+});
+
+describe('a list made, and the example not added', () => {
+  it.each([
+    ['moved', 'and it is empty'],
+    ['expired', 'and it is empty'],
+    ['full', 'and it is empty'],
+    // No clear answer: the example may have gone in all the same.
+    ['unreachable', 'but the example may not be in it'],
+    ['other', 'but the example may not be in it'],
+  ] as const)('%s', (kind, words) => {
+    expect(madeButNotAdded({ title: 'Week 1' }, new AccountError(kind))).toBe(
+      `The list "Week 1" was made, ${words}. ${MESSAGES[kind]}`,
+    );
+  });
+});
+
+describe('making a list whose answer never comes', () => {
+  /** A signed-in reader's shelf; the next `lost` creations are carried out without an answer. */
+  async function shelfOf() {
+    const fake = createFakeBackend();
+    fake.signInAs('a@example.com');
+    const state = { lost: 0, kind: 'unreachable' as 'unreachable' | 'full', down: false };
+    const backend: PersonBackend = {
+      ...fake,
+      listLessonLists: async () => {
+        if (state.down) throw new AccountError('unreachable');
+        return fake.listLessonLists();
+      },
+      createLessonList: async (input) => {
+        if (state.kind === 'full') throw new AccountError('full');
+        const list = await fake.createLessonList(input);
+        if (state.lost-- > 0) throw new AccountError('unreachable');
+        return list;
+      },
+    };
+    const shelf = new ListShelf(async () => backend);
+    await shelf.refresh();
+    return { fake, state, shelf, count: async () => (await fake.listLessonLists()).length };
+  }
+
+  it('the next press uses the list that was made', async () => {
+    const { shelf, state, count } = await shelfOf();
+    state.lost = 1;
+    await expect(shelf.create('Week 1')).rejects.toThrow(MESSAGES.unreachable);
+    const list = await shelf.create('Week 1');
+    expect([await count(), shelf.lists.map((l) => l.id)]).toEqual([1, [list.id]]);
+    // Asked for again after that, it is a second list: the reader wants one.
+    await shelf.create('Week 1');
+    expect(await count()).toBe(2);
+  });
+
+  it('makes nothing while it cannot tell', async () => {
+    const { shelf, state, count } = await shelfOf();
+    state.lost = 1;
+    await expect(shelf.create('Week 1')).rejects.toThrow();
+    state.down = true;
+    await expect(shelf.create('Week 1')).rejects.toThrow(MESSAGES.unreachable);
+    state.down = false;
+    expect(await count()).toBe(1);
+    await shelf.create('Week 1');
+    expect(await count()).toBe(1);
+  });
+
+  it('makes it when it was not made, also beside an older list of that name', async () => {
+    const { shelf, state, count, fake } = await shelfOf();
+    const old = await shelf.create('Week 1');
+    state.lost = 1;
+    await expect(shelf.create('Week 1')).rejects.toThrow();
+    const lost = (await fake.listLessonLists()).find((l) => l.id !== old.id)!;
+    await fake.deleteLessonList(lost.id);
+    expect((await shelf.create('Week 1')).id).not.toBe(old.id);
+    expect(await count()).toBe(2);
+  });
+
+  it('is not taken for a list of another name, other notes, or with examples in it', async () => {
+    const { shelf, state, count, fake } = await shelfOf();
+    state.lost = 1;
+    await expect(shelf.create('Week 1', 'one')).rejects.toThrow();
+    await shelf.create('Week 2');
+    expect(await count()).toBe(2);
+    state.lost = 1;
+    await expect(shelf.create('Week 3', 'one')).rejects.toThrow();
+    await shelf.create('Week 3', 'two');
+    expect(await count()).toBe(4);
+    state.lost = 1;
+    await expect(shelf.create('Week 5')).rejects.toThrow();
+    expect((await shelf.create('Week 6')).title).toBe('Week 6');
+    state.lost = 1;
+    await expect(shelf.create('Week 4')).rejects.toThrow();
+    const made = (await fake.listLessonLists()).find((l) => l.title === 'Week 4')!;
+    const example = await fake.createExample({ viz: 'bst', title: 'E', example: {} });
+    await fake.addToLessonList(made.id, example.id);
+    expect((await shelf.create('Week 4')).id).not.toBe(made.id);
+  });
+
+  it('a plain refusal is not looked into', async () => {
+    const { shelf, state, fake, count } = await shelfOf();
+    state.kind = 'full';
+    await expect(shelf.create('Week 1')).rejects.toThrow(MESSAGES.full);
+    state.kind = 'unreachable';
+    // Another tab makes one of that name meanwhile.
+    await fake.createLessonList({ title: 'Week 1' });
+    await shelf.create('Week 1');
+    expect(await count()).toBe(2);
   });
 });

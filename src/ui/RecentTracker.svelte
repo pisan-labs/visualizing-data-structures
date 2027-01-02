@@ -9,6 +9,7 @@
     RECENT_KEY,
     type RecentPage,
   } from '../progress/recent';
+  import { copyKey, heldCopyIsThere, onCopyLeaving } from './own-copy';
   import type { Session } from './session.svelte';
 
   /**
@@ -36,7 +37,12 @@
     return () => clearTimeout(timer);
   });
 
+  // Where the page was when somebody signed in or out: it is in the copy of whoever was here, and
+  // in the next one's only once they have done something on it.
+  let before: string | null = null;
+
   function remember() {
+    if (before === where()) return;
     const code =
       made?.at === where() ? made.code : pristine() ? null : encodeExampleNow(session.toExample());
     const shown = session.timeline.visibleIndices(session.detail);
@@ -49,7 +55,8 @@
       steps: shown.length,
       at: new Date().toISOString(),
     };
-    writeJson(RECENT_KEY, addRecent(parseRecent(readJson<unknown>(RECENT_KEY, [])), page));
+    const list = parseRecent(readJson<unknown>(copyKey(RECENT_KEY), []));
+    writeJson(copyKey(RECENT_KEY), addRecent(list, page));
   }
 
   const onHidden = () => {
@@ -58,9 +65,14 @@
 
   onMount(() => {
     addEventListener('pagehide', remember);
+    const unfollow = onCopyLeaving(() => {
+      if (heldCopyIsThere()) remember();
+      before = where();
+    });
     document.addEventListener('visibilitychange', onHidden);
     return () => {
       removeEventListener('pagehide', remember);
+      unfollow();
       document.removeEventListener('visibilitychange', onHidden);
     };
   });

@@ -28,6 +28,8 @@ const accountMenu = (page: Page) => header(page).locator('summary', { hasText: '
 const card = (page: Page) => page.getByRole('region', { name: 'New since your last visit' });
 const stored = (page: Page, key: string) =>
   page.evaluate((k) => localStorage.getItem(`stepwise:${k}`), key);
+/** The signed-in reader's copy of it (src/ui/own-copy.ts). */
+const storedOwn = (page: Page, key: string) => stored(page, `copy:${USER.id}:${key}`);
 const callsTo = (mock: Mock, pathname: string, method?: string) =>
   mock.calls.filter((c) => c.url.pathname === pathname && (!method || c.method === method));
 
@@ -202,8 +204,8 @@ test.describe('signed in', () => {
       last_release: '2026-11-09-wave-8',
       notify_new_pages: true,
     });
-    expect(await stored(page, 'theme')).toBe('"dark"');
-    expect(await stored(page, 'last-release')).toBe('"2026-11-09-wave-8"');
+    expect(await storedOwn(page, 'theme')).toBe('"dark"');
+    expect(await storedOwn(page, 'last-release')).toBe('"2026-11-09-wave-8"');
     expect(errors).toEqual([]);
   });
 
@@ -332,7 +334,7 @@ test.describe('signed in', () => {
     await header(page).getByRole('button', { name: 'Delete my StepWise data' }).click();
     await ask.getByRole('button', { name: 'Delete my data' }).click();
     await expect(ask.getByRole('status')).toHaveText(
-      'Your StepWise data is deleted, and you are signed out.',
+      `The StepWise data of ${USER.email} is deleted, and that account is signed out here.`,
     );
     await expect(ask).toContainText('shared with other HintWise apps');
     await expect(ask.getByRole('link', { name: 'builder@hintwise.org' })).toHaveAttribute(
@@ -342,8 +344,10 @@ test.describe('signed in', () => {
     expect(callsTo(mock, '/rest/v1/rpc/delete_my_data', 'POST')).toHaveLength(1);
     expect(mock.rows).toEqual([theirs]);
     expect(mock.preferences).toBeUndefined();
-    for (const key of ['theme', 'progress', 'last-release', 'pref-times'])
+    for (const key of ['theme', 'progress', 'last-release', 'pref-times', 'recent']) {
       expect(await stored(page, key), key).toBeNull();
+      expect(await storedOwn(page, key), key).toBeNull();
+    }
     expect(await stored(page, 'library')).toBe('[]');
     expect(await page.evaluate(() => localStorage.getItem('stepwise:auth'))).toBeNull();
     await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
@@ -373,7 +377,7 @@ test.describe('signed in', () => {
       timeout: 20_000,
     });
     expect(mock.preferences).toBeDefined();
-    expect(await stored(page, 'theme')).toBe('"dark"');
+    expect(await storedOwn(page, 'theme')).toBe('"dark"');
     await ask.getByRole('button', { name: 'Keep my data' }).click();
     await expect(accountMenu(page)).toBeVisible();
   });

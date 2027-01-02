@@ -4,17 +4,18 @@
  */
 import { readJson, writeJson, type LibraryItem } from '../engine/storage';
 import type { SavedExample } from '../engine/types';
+import { connectAs } from './account.svelte';
 import {
   asAccountError,
   LIMITS,
-  type AccountBackend,
   type AccountError,
   type AccountExample,
+  type PersonBackend,
 } from './backend';
 
 /** Save the page's work in the account under this name. */
 export function saveToAccount(
-  backend: AccountBackend,
+  backend: PersonBackend,
   title: string,
   example: SavedExample,
 ): Promise<AccountExample> {
@@ -61,7 +62,7 @@ export function notYetCopied(userId: string, library: LibraryItem[]): LibraryIte
  * (no network) carries on where it stopped next time. Never throws.
  */
 export async function copyBrowserExamples(
-  backend: AccountBackend,
+  backend: PersonBackend,
   userId: string,
   library: LibraryItem[],
 ): Promise<{ copied: number; left: number; error: AccountError | null }> {
@@ -82,4 +83,16 @@ export async function copyBrowserExamples(
     copied++;
   }
   return { copied, left: 0, error: null };
+}
+
+/**
+ * The "Copy to your account" button, pressed for this person: their calls and their record of what
+ * is copied, whoever the page shows once the account service answers. Throws AccountError when it
+ * cannot be reached.
+ */
+export async function copyToAccountOf(
+  userId: string,
+  library: LibraryItem[],
+): ReturnType<typeof copyBrowserExamples> {
+  return copyBrowserExamples(await connectAs(userId)(), userId, library);
 }

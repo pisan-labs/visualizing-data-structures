@@ -1,9 +1,9 @@
-import { connect } from '../account/account.svelte';
-import { asAccountError, type AccountBackend } from '../account/backend';
+import { asAccountError, type PersonBackend } from '../account/backend';
 import {
   LIST_LIMITS,
   LIST_MESSAGES,
   listTitle,
+  noAnswer,
   type LessonList,
   type LessonListItem,
   type LessonListPatch,
@@ -24,8 +24,11 @@ export class ListShelf {
   open = $state<Record<string, LessonList>>({});
 
   private pending: Promise<void> | null = null;
+  /** The lists there were (ids) before one was asked for whose answer never came. */
+  private unanswered: string[] | null = null;
 
-  constructor(private readonly backend: () => Promise<AccountBackend> = connect) {}
+  /** `backend`: the person's calls, connectAs(id). */
+  constructor(private readonly backend: () => Promise<PersonBackend>) {}
 
   /** Load the lists if they are not loaded yet (or failed to load); once at a time. */
   ensure(): Promise<void> {
@@ -45,13 +48,33 @@ export class ListShelf {
     }
   }
 
+  /**
+   * Make a list. When the answer to the last try never came, the list may be there: the same name
+   * asked for again is then that list, if the account has it, and not a second one.
+   */
   async create(title: string, notes = ''): Promise<LessonListSummary> {
-    const list = await call(async () =>
-      (await this.backend()).createLessonList({
-        title: listTitle(title),
-        notes: notes.slice(0, LIST_LIMITS.notes),
-      }),
-    );
+    const input = { title: listTitle(title), notes: notes.slice(0, LIST_LIMITS.notes) };
+    const list = await call(async () => {
+      const b = await this.backend();
+      const before = this.unanswered;
+      if (before) {
+        const made = (await b.listLessonLists()).find(
+          (l) =>
+            !before.includes(l.id) &&
+            l.title === input.title &&
+            l.notes === input.notes &&
+            l.count === 0,
+        );
+        if (made) return made;
+      }
+      try {
+        return await b.createLessonList(input);
+      } catch (e) {
+        if (noAnswer(asAccountError(e))) this.unanswered = this.lists.map((l) => l.id);
+        throw e;
+      }
+    });
+    this.unanswered = null;
     this.lists = [list, ...this.lists.filter((l) => l.id !== list.id)];
     return list;
   }
@@ -167,7 +190,7 @@ export class ListShelf {
    * Run a change to one list. The list is played afresh next time; one deleted elsewhere
    * (another tab, another computer) comes off the shelf.
    */
-  private async guard<T>(listId: string, work: (b: AccountBackend) => Promise<T>): Promise<T> {
+  private async guard<T>(listId: string, work: (b: PersonBackend) => Promise<T>): Promise<T> {
     forgetPlayList(listId);
     try {
       return await work(await this.backend());

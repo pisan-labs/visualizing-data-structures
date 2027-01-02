@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { asAccountError } from '../account/backend';
-  import { LIST_LIMITS } from '../account/lists';
+  import { LIST_LIMITS, madeButNotAdded, type LessonListSummary } from '../account/lists';
   import { listsHref } from '../ui/route';
   import { notify } from '../ui/state.svelte';
   import type { ListShelf } from './shelf.svelte';
@@ -34,21 +34,29 @@
   async function add(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
+    // Whose lists these are: the props may be another account's after the first answer.
+    const mine = shelf;
+    const example = exampleId;
+    /** The list this press made, when it made one. */
+    let made: LessonListSummary | null = null;
     try {
-      let target = shelf.lists.find((l) => l.id === choice);
+      let target = mine.lists.find((l) => l.id === choice);
       if (!target) {
         if (!newTitle.trim()) {
           notify('Give the new list a name first.', 'error');
           document.getElementById(`new-list-${exampleId}`)?.focus();
           return;
         }
-        target = await shelf.create(newTitle);
+        target = made = await mine.create(newTitle);
       }
-      await shelf.add(target.id, exampleId);
+      await mine.add(target.id, example);
       notify(`Added "${title}" to "${target.title || 'Untitled list'}".`);
       onclose();
     } catch (err) {
-      notify(asAccountError(err).message, 'error');
+      const problem = asAccountError(err);
+      notify(made ? madeButNotAdded(made, problem) : problem.message, 'error');
+      // Pressing Add again uses that list instead of making a second one.
+      if (made && mine.lists.some((l) => l.id === made!.id)) choice = made.id;
     } finally {
       busy = false;
     }

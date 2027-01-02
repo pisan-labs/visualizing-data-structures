@@ -201,6 +201,11 @@ export function mergeProgress(a: Progress, b: Progress): Progress {
   return { version: PROGRESS_VERSION, ...reset, pages };
 }
 
+/**
+ * The items alone, without the reset time: what is added to somebody's progress may not empty it.
+ */
+export const withoutReset = ({ version, pages }: Progress): Progress => ({ version, pages });
+
 /** Start over: no items, and a reset time that removes the items in every other copy too. */
 export const resetProgress = (at: string): Progress => ({
   version: PROGRESS_VERSION,

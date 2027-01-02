@@ -1,6 +1,5 @@
 import type { SavedExample } from '../engine/types';
-import { connect } from './account.svelte';
-import { asAccountError, LIMITS, type AccountBackend, type AccountExample } from './backend';
+import { asAccountError, LIMITS, type AccountExample, type PersonBackend } from './backend';
 import { saveToAccount } from './library';
 
 /**
@@ -15,7 +14,8 @@ export class AccountShelf {
 
   constructor(
     readonly viz: string,
-    private readonly backend: () => Promise<AccountBackend> = connect,
+    /** The person's calls: connectAs(id). */
+    private readonly backend: () => Promise<PersonBackend>,
   ) {}
 
   async refresh(): Promise<void> {

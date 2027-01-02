@@ -2,7 +2,6 @@
  * Lesson lists on Supabase (supabase/migrations/0003_lesson_lists.sql). Part of the Supabase
  * adapter's chunk: ./supabase.ts spreads these methods into its backend.
  */
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { AccountError } from './backend';
 import { toAccountError } from './errors';
 import {
@@ -16,6 +15,7 @@ import {
   type LessonListSummary,
   type PlayList,
 } from './lists';
+import type { Person } from './person-client';
 
 const LIST = 'id, title, notes, shared, created_at, updated_at';
 // The items' ids, to count them (an aggregate count needs a PostgREST setting).
@@ -65,23 +65,18 @@ const item = (r: ItemRow): LessonListItem => ({
 const fail = (error: unknown, status?: number): AccountError =>
   listError(error) ?? toAccountError(error, status);
 
-export function supabaseLessonLists(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- no generated database types
-  client: SupabaseClient<any, 'public', 'app_stepwise'>,
-  /** The signed-in reader's id; throws AccountError('expired') when there is none. */
-  userId: () => Promise<string>,
-): LessonListBackend {
-  const lists = () => client.from('lesson_lists');
-  const items = () => client.from('lesson_list_items');
-
-  async function guard<T>(work: () => Promise<T>): Promise<T> {
-    try {
-      return await work();
-    } catch (e) {
-      throw e instanceof AccountError ? e : fail(e);
-    }
+async function guard<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    throw e instanceof AccountError ? e : fail(e);
   }
+}
 
+export function supabaseLessonLists(
+  /** The reader the calls are for; throws AccountError when this browser's session is not theirs. */
+  person: () => Promise<Person>,
+): Omit<LessonListBackend, 'readSharedLessonList'> {
   /** A row that is not there (or not this reader's) is "missing", with the list's message. */
   const missing = (error: { code?: string } | null, status: number, message: string) =>
     error?.code === 'PGRST116' || status === 406 ? new AccountError('missing', message) : null;
@@ -89,8 +84,9 @@ export function supabaseLessonLists(
   return {
     listLessonLists: () =>
       guard(async () => {
-        const owner = await userId();
-        const { data, error, status } = await lists()
+        const { id: owner, client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_lists')
           .select(COUNT)
           .eq('owner', owner)
           .order('updated_at', { ascending: false });
@@ -101,8 +97,9 @@ export function supabaseLessonLists(
     readLessonList: (id) =>
       guard(async () => {
         if (!isListId(id)) throw new AccountError('missing', LIST_MESSAGES.missing);
-        await userId();
-        const { data, error, status } = await lists()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_lists')
           .select(`${LIST}, items:lesson_list_items(${ITEM})`)
           .eq('id', id)
           .order('position', { referencedTable: 'items', ascending: true })
@@ -116,8 +113,9 @@ export function supabaseLessonLists(
 
     createLessonList: (input) =>
       guard(async () => {
-        await userId();
-        const { data, error, status } = await lists()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_lists')
           .insert({ title: input.title, notes: input.notes ?? '' })
           .select(LIST)
           .single();
@@ -128,8 +126,9 @@ export function supabaseLessonLists(
     updateLessonList: (id, patch) =>
       guard(async () => {
         if (!isListId(id)) throw new AccountError('missing', LIST_MESSAGES.missing);
-        await userId();
-        const { data, error, status } = await lists()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_lists')
           .update(patch)
           .eq('id', id)
           .select(COUNT)
@@ -141,8 +140,12 @@ export function supabaseLessonLists(
     deleteLessonList: (id) =>
       guard(async () => {
         if (!isListId(id)) throw new AccountError('missing', LIST_MESSAGES.missing);
-        await userId();
-        const { data, error, status } = await lists().delete().eq('id', id).select('id');
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_lists')
+          .delete()
+          .eq('id', id)
+          .select('id');
         if (error) throw fail(error, status);
         if (!data?.length) throw new AccountError('missing', LIST_MESSAGES.missing);
       }),
@@ -151,8 +154,9 @@ export function supabaseLessonLists(
       guard(async () => {
         if (!isListId(listId)) throw new AccountError('missing', LIST_MESSAGES.missing);
         if (!isListId(exampleId)) throw new AccountError('missing', LIST_MESSAGES.exampleGone);
-        await userId();
-        const { data, error, status } = await items()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_list_items')
           .insert({ list_id: listId, example_id: exampleId, note })
           .select(ITEM)
           .single();
@@ -170,8 +174,9 @@ export function supabaseLessonLists(
     setLessonListItemNote: (itemId, note) =>
       guard(async () => {
         if (!isListId(itemId)) throw new AccountError('missing', LIST_MESSAGES.itemMissing);
-        await userId();
-        const { data, error, status } = await items()
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_list_items')
           .update({ note })
           .eq('id', itemId)
           .select(ITEM)
@@ -183,8 +188,12 @@ export function supabaseLessonLists(
     removeLessonListItem: (itemId) =>
       guard(async () => {
         if (!isListId(itemId)) throw new AccountError('missing', LIST_MESSAGES.itemMissing);
-        await userId();
-        const { data, error, status } = await items().delete().eq('id', itemId).select('id');
+        const { client } = await person();
+        const { data, error, status } = await client
+          .from('lesson_list_items')
+          .delete()
+          .eq('id', itemId)
+          .select('id');
         if (error) throw fail(error, status);
         if (!data?.length) throw new AccountError('missing', LIST_MESSAGES.itemMissing);
       }),
@@ -192,7 +201,7 @@ export function supabaseLessonLists(
     reorderLessonList: (listId, itemIds) =>
       guard(async () => {
         if (!isListId(listId)) throw new AccountError('missing', LIST_MESSAGES.missing);
-        await userId();
+        const { client } = await person();
         const { error, status } = await client.rpc('reorder_lesson_list', {
           p_list: listId,
           p_items: itemIds,
@@ -200,24 +209,17 @@ export function supabaseLessonLists(
         if (error) throw fail(error, status);
       }),
 
-    readSharedLessonList: (id) =>
-      guard(async () => {
-        if (!isListId(id)) return null;
-        // Readers without an account get no access to the tables: a function returns a shared
-        // list's content and nothing else.
-        const { data, error, status } = await client
-          .rpc('shared_lesson_list', { p_id: id })
-          .maybeSingle();
-        if (error) throw fail(error, status);
-        return toPlayList(data);
-      }),
-
     readOwnPlayList: (id) =>
       guard(async (): Promise<PlayList | null> => {
         if (!isListId(id)) return null;
-        const { data: session } = await client.auth.getSession();
-        if (!session.session) return null;
-        const { data, error, status } = await lists()
+        const own = await person().catch((e: unknown) => {
+          // Signed out: nobody's own lists.
+          if (e instanceof AccountError && e.kind === 'expired') return null;
+          throw e;
+        });
+        if (!own) return null;
+        const { data, error, status } = await own.client
+          .from('lesson_lists')
           .select(PLAY)
           .eq('id', id)
           .order('position', { referencedTable: 'items', ascending: true })
@@ -236,4 +238,20 @@ export function supabaseLessonLists(
         });
       }),
   };
+}
+
+/**
+ * A shared list to play. Readers without an account get no access to the tables: a function
+ * returns a shared list's content and nothing else. It is asked with no one's token.
+ */
+export async function readSharedLessonList(
+  anonymous: Person['client'],
+  id: string,
+): Promise<PlayList | null> {
+  if (!isListId(id)) return null;
+  const { data, error, status } = await anonymous
+    .rpc('shared_lesson_list', { p_id: id })
+    .maybeSingle();
+  if (error) throw fail(error, status);
+  return toPlayList(data);
 }

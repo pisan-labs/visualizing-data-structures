@@ -44,7 +44,7 @@ const OTHER_TOKEN = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
   exp: 4102444800,
   role: 'authenticated',
 })}.c2lnbmF0dXJl`;
-const OTHER_SESSION = { ...SESSION, access_token: OTHER_TOKEN, user: OTHER };
+export const OTHER_SESSION = { ...SESSION, access_token: OTHER_TOKEN, user: OTHER };
 
 /** A row of app_stepwise.preferences, as PostgREST returns it. */
 export interface PrefRow {
@@ -96,6 +96,8 @@ export interface MockOptions {
 export interface Mock {
   rows: Row[];
   preferences: PrefRow | undefined;
+  /** OTHER's row; undefined until something is written. */
+  otherPreferences: PrefRow | undefined;
   /** Every request the page sent to HOST. */
   calls: { method: string; url: URL; body: unknown }[];
   /** Requests for the Supabase chunk (assets/supabase-*.js). */
@@ -151,6 +153,7 @@ export async function mockSupabase(page: Page, options: MockOptions = {}): Promi
   const mock: Mock = {
     rows: options.rows ?? [],
     preferences: options.preferences,
+    otherPreferences: undefined,
     calls: [],
     chunks: [],
     lists: options.lists ?? [],
@@ -231,22 +234,24 @@ export async function mockSupabase(page: Page, options: MockOptions = {}): Promi
       }
       case '/rest/v1/preferences': {
         if (options.noPreferences) return missing();
-        const p = mock.preferences;
+        // Each reader has a row of their own.
+        const whose = other ? 'otherPreferences' : 'preferences';
+        const p = mock[whose];
         if (req.method() === 'GET') return json(200, p ? [p] : []);
         if (req.method() === 'POST') {
           if (p) return json(409, { code: '23505', message: 'duplicate key value' });
           const { owner: _owner, ...fields } = body as PrefRow & { owner: string };
-          mock.preferences = { ...fields, updated_at: stamp() };
-          return json(201, one ? mock.preferences : [mock.preferences]);
+          mock[whose] = { ...fields, updated_at: stamp() };
+          return json(201, one ? mock[whose] : [mock[whose]]);
         }
         if (req.method() === 'PATCH') {
           // Compare and swap: only on top of the copy the page read.
           if (!p || eq('updated_at') !== p.updated_at) return json(200, []);
-          mock.preferences = { ...p, ...(body as Partial<PrefRow>), updated_at: stamp() };
-          return json(200, [mock.preferences]);
+          mock[whose] = { ...p, ...(body as Partial<PrefRow>), updated_at: stamp() };
+          return json(200, [mock[whose]]);
         }
         if (req.method() === 'DELETE') {
-          mock.preferences = undefined;
+          mock[whose] = undefined;
           return json(204);
         }
         return json(405, { message: 'method not mocked' });

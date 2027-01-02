@@ -1,3 +1,5 @@
+import type { AccountUser } from './backend';
+
 /**
  * Optional accounts are configured at build time by two public values (see supabase/README.md):
  *
@@ -22,6 +24,24 @@ export interface AccountConfig {
  * loading supabase-js, whether a reader is signed in.
  */
 export const SESSION_KEY = 'stepwise:auth';
+
+/**
+ * The person whose session is in this storage, without loading supabase-js and without checking
+ * that the session still holds. Null for nobody; undefined when it cannot be read.
+ */
+export function storedUser(
+  storage: () => { getItem(key: string): string | null } = () => localStorage,
+): AccountUser | null | undefined {
+  try {
+    const raw = storage().getItem(SESSION_KEY);
+    if (raw === null) return null;
+    const { user } = JSON.parse(raw) as { user: { id: unknown; email?: unknown } };
+    if (typeof user.id !== 'string') return undefined;
+    return { id: user.id, email: typeof user.email === 'string' ? user.email : null };
+  } catch {
+    return undefined;
+  }
+}
 
 declare global {
   interface Window {

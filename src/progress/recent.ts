@@ -46,6 +46,10 @@ export function addRecent(list: RecentPage[], page: RecentPage, max = MAX_RECENT
   return [page, ...list.filter((r) => r.id !== page.id)].slice(0, max);
 }
 
+/** Two lists as one: each page as it was left last, the latest first, and no more than fit. */
+export const mergeRecent = (a: RecentPage[], b: RecentPage[]): RecentPage[] =>
+  parseRecent([...a, ...b].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)));
+
 /**
  * The example link code, made at once. A page that is closing cannot wait for the compressed
  * form (encodeExample is asynchronous), so this is its other form: "j" and the JSON in base64url,

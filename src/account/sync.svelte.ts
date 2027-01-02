@@ -76,7 +76,7 @@ export interface LocalCopy {
    * nobody's. Left out where there is only one.
    */
   hold?(userId: string | null): void;
-  /** Whether another tab is deleting this person's data now: nothing is read or written meanwhile. */
+  /** Whether another tab is deleting this person's data now: the sync waits meanwhile. */
   beingDeleted?(userId: string): boolean;
   read(): Synced;
   /** Show and store the merged copy (only what changed needs doing). */

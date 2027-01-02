@@ -41,8 +41,9 @@ export const copyHasAnything = (id: string | null): boolean =>
 
 /**
  * Whom a page that is starting shows: the person whose session is stored, or nobody. Somebody
- * without a copy here yet is not shown one until their sign-in is checked: what nobody's copy
- * holds then joins theirs (and a browser from before there were copies keeps its data there).
+ * without a copy here yet is not shown one until the check as the page starts is over, confirmed
+ * or without an answer: if they are still signed in, what nobody's copy holds then joins theirs
+ * (and a browser from before there were copies keeps its data there).
  */
 function firstHolder(): string | null {
   const id = storedUser()?.id;
@@ -81,6 +82,29 @@ export function keepCopyOf(id: string): () => void {
       if (value === undefined) removeJson(key);
       else writeJson(key, value);
   };
+}
+
+const DELETING = 'deleting';
+/** A tab closed in the middle of a delete cannot say that it is over: nobody waits longer. */
+export const DELETE_MAX_MS = 120_000;
+
+/**
+ * Tell this browser's other tabs that this person's data is being deleted, until the function
+ * returned is called. Their own sync waits that long (src/account/sync.svelte.ts).
+ */
+export function markDeleting(id: string): () => void {
+  const mark = { id, at: Date.now(), by: Math.random() };
+  writeJson(DELETING, mark);
+  return () => {
+    // Another tab may have started a delete of its own since.
+    if (readJson<Partial<typeof mark> | null>(DELETING, null)?.by === mark.by) removeJson(DELETING);
+  };
+}
+
+/** Whether some tab is deleting this person's data now. */
+export function isBeingDeleted(id: string): boolean {
+  const mark = readJson<{ id?: unknown; at?: unknown } | null>(DELETING, null);
+  return mark?.id === id && Math.abs(Date.now() - Number(mark.at)) < DELETE_MAX_MS;
 }
 
 const leaving = listeners();

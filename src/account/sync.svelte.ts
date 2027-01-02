@@ -22,7 +22,9 @@ import {
   copyKey,
   holdCopyOf,
   holdsCopyOf,
+  isBeingDeleted,
   keepCopyOf,
+  markDeleting,
   removeCopyOf,
   tellCopyChanged,
   tellCopyLeaving,
@@ -74,6 +76,8 @@ export interface LocalCopy {
    * nobody's. Left out where there is only one.
    */
   hold?(userId: string | null): void;
+  /** Whether another tab is deleting this person's data now: nothing is read or written meanwhile. */
+  beingDeleted?(userId: string): boolean;
   read(): Synced;
   /** Show and store the merged copy (only what changed needs doing). */
   apply(merged: Synced, before: Synced): void;
@@ -110,6 +114,8 @@ export class AccountSync {
   private chain: Promise<unknown> = Promise.resolve();
   /** Bumped on every sign-in and sign-out, so the answer to an older request is ignored. */
   private generation = 0;
+  /** Whose data is being deleted now: once for each delete that runs. */
+  private deleting: string[] = [];
 
   constructor(
     /** The calls of the reader with this id. */
@@ -121,6 +127,15 @@ export class AccountSync {
   /** The reader signed in (sync now) or out (stop), or is the same (sync if the last try failed). */
   userChanged(user: AccountUser | null): void {
     const id = user?.id ?? null;
+    if (id !== null && this.deleting.includes(id)) {
+      // Confirmed again while their data is being deleted: that starts nothing. If somebody else
+      // was here in between, the page lets go of that person's copy and sync all the same.
+      if (this.userId) {
+        this.local.hold?.(null);
+        this.stop();
+      }
+      return;
+    }
     // Before anything is read or written: the copy of somebody else who was here is not theirs.
     this.local.hold?.(id);
     if (id === this.userId) {
@@ -187,6 +202,16 @@ export class AccountSync {
     }
   }
 
+  /**
+   * Stop, and do not start again for this person until the function returned is called, whatever
+   * is heard of them meanwhile: their data is being deleted. Anybody else is followed as always.
+   */
+  stopForDelete(userId: string): () => void {
+    this.deleting.push(userId);
+    this.stop();
+    return () => void this.deleting.splice(this.deleting.indexOf(userId), 1);
+  }
+
   /** Stop syncing (signed out, or the reader's data is being deleted). */
   stop(): void {
     this.generation++;
@@ -202,6 +227,17 @@ export class AccountSync {
   private cancelTimer() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * True while another tab deletes this person's data. This one then looks again every few seconds,
+   * until they are signed out here too, which stops this sync, or the delete has failed.
+   */
+  private waitsForDelete(userId: string): boolean {
+    if (!this.local.beingDeleted?.(userId)) return false;
+    this.known = undefined;
+    this.changed();
+    return true;
   }
 
   /** One sync after the ones already queued. Resolves with its problem, or null. */
@@ -223,6 +259,7 @@ export class AccountSync {
       // Each round reads (when needed), merges, and writes only if the account lacks something.
       // A refused write means the row changed meanwhile, so the next round reads it again.
       for (let round = 0; round < 6; round++) {
+        if (this.waitsForDelete(userId)) return null;
         if (this.known === undefined) {
           const row = await b.readPreferences();
           if (!live()) return null;
@@ -245,6 +282,7 @@ export class AccountSync {
           this.status = 'saved';
           return null;
         }
+        if (this.waitsForDelete(userId)) return null;
         const stored = await b.writePreferences(
           {
             prefs: merged.prefs,
@@ -349,6 +387,7 @@ const browserCopy: LocalCopy = {
     if (work && userId !== null && !join(work, userId)) notify(NOT_JOINED, 'error');
     tellCopyChanged();
   },
+  beingDeleted: isBeingDeleted,
   read() {
     // A setting stored before times were kept counts as older than any choice made since.
     const raw: Record<string, { value: unknown; at: string }> = {};
@@ -438,20 +477,26 @@ export async function deleteMyData(user: AccountUser | null = account.user): Pro
   const b = await connectAs(user.id)();
   // The page has moved on to somebody else: leave them and their sync alone.
   if (account.user?.id !== user.id) throw new AccountError('moved');
-  // No write may land after the delete: stop, and let one already sent finish first.
-  sync.stop();
-  await sync.idle();
+  // No write may land after the delete: stop until it is over, and let one already sent finish.
+  // This person's other tabs wait too.
+  const othersGoOn = markDeleting(user.id);
+  const deleteEnded = sync.stopForDelete(user.id);
   try {
+    await sync.idle();
     await b.deleteMyData();
+    // The page lets go of their copy first: nothing may write to it once it is removed.
+    if (holdsCopyOf(user.id)) browserCopy.hold!(null);
+    removeCopyOf(user.id);
+    forgetCopied(user.id);
+    // Somebody else who signed in meanwhile stays signed in, whether the page has heard of them
+    // (then there is nothing left to do) or not (then signOut finds them).
+    if (account.user?.id === user.id) await signOut(false);
   } catch (e) {
-    sync.userChanged(account.user);
     throw asAccountError(e);
+  } finally {
+    // Whoever the page shows now has their sync: the same person again, if the delete failed.
+    othersGoOn();
+    deleteEnded();
+    sync.userChanged(account.user);
   }
-  // The page lets go of their copy first: nothing may write to it once it is removed.
-  if (holdsCopyOf(user.id)) browserCopy.hold!(null);
-  removeCopyOf(user.id);
-  forgetCopied(user.id);
-  // Somebody else who signed in meanwhile stays signed in, whether the page has heard of them
-  // (then there is nothing left to do) or not (then signOut finds them).
-  if (account.user?.id === user.id) await signOut(false);
 }

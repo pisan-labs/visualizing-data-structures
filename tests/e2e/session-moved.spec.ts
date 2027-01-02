@@ -614,6 +614,70 @@ test.describe('two tabs of one browser', () => {
     expect(await left()).toEqual([]);
   });
 
+  test('a delete stays a delete when another tab renews the session, and saves, meanwhile', async ({
+    context,
+  }) => {
+    const mock = await browserOf(context);
+    const one = await context.newPage();
+    await signsIn(one, USER);
+    await openLesson(one, 'avl');
+    await lesson(one).check();
+    await expect.poll(() => pagesOf(mock.preferences), { timeout: 10_000 }).toEqual(['avl']);
+    const two = await context.newPage();
+    await openLesson(two, 'bst');
+    await shows(two, USER.email);
+
+    await menu(one).click();
+    await header(one).getByRole('button', { name: 'Delete my StepWise data' }).click();
+    const ask = one.getByRole('dialog', { name: 'Delete my StepWise data' });
+    // The page's own listener was there first, so it has heard by the time this one has.
+    const heard = one.evaluate(
+      () =>
+        new Promise<void>((r) =>
+          addEventListener('storage', (e) => {
+            if (e.key === 'stepwise:auth') r();
+          }),
+        ),
+    );
+    // The host has deleted everything, and its answer is still on its way.
+    let answer: () => void = () => {};
+    const gate = new Promise<void>((r) => (answer = r));
+    let gone: () => void = () => {};
+    const deleted = new Promise<void>((r) => (gone = r));
+    await one.route(`${HOST}/rest/v1/rpc/delete_my_data`, async (route) => {
+      if (route.request().method() === 'OPTIONS') return route.fallback();
+      mock.preferences = undefined;
+      gone();
+      await gate;
+      await route.fallback();
+    });
+    await ask.getByRole('button', { name: 'Delete my data' }).click();
+    await deleted;
+    const asked = [requests(one), requests(two)];
+    await two.evaluate(
+      (session) => localStorage.setItem('stepwise:auth', JSON.stringify(session)),
+      { ...SESSION, refresh_token: 'renewed' },
+    );
+    await heard;
+    // The second tab has a change, and saves it at once, as a page that is left does.
+    await lesson(two).check();
+    await two.evaluate(() => void dispatchEvent(new Event('pagehide')));
+    answer();
+    await expect(ask.getByRole('status')).toContainText('is deleted');
+    expect(asked.flat().filter((r) => r.includes('preferences'))).toEqual([]);
+    expect(mock.preferences).toBeUndefined();
+    await ask.getByRole('button', { name: 'Close' }).click();
+    await expect(lesson(one)).not.toBeChecked();
+
+    // The next person finds nothing of it.
+    await expect(header(two).getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await two.close();
+    await signsIn(one, OTHER);
+    await openLesson(one, 'avl');
+    await expect(lesson(one)).not.toBeChecked();
+    expect(pagesOf(mock.otherPreferences)).toEqual([]);
+  });
+
   test('a start without a connection shows whose session is kept, until they are signed out', async ({
     context,
   }) => {

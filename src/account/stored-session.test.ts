@@ -929,3 +929,465 @@ describe('a check that ends without an answer', () => {
     },
   );
 });
+
+describe('while a person’s data is being deleted', () => {
+  type Page = Awaited<ReturnType<typeof openPage>>;
+  const DELETE = 'POST /rest/v1/rpc/delete_my_data';
+  const LOGOUT = 'POST /auth/v1/logout';
+  const SAVE = 'PATCH /rest/v1/preferences';
+
+  /**
+   * Hold the first request like this on its way to the host, or its answer on the way back, until
+   * it is released; or until it is lost, as when the connection is.
+   */
+  function hold(request: string, leg: 'there' | 'back') {
+    const real = host.fetch;
+    let release: () => void = () => {};
+    let lose: () => void = () => {};
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      lose = () => reject(new TypeError('Failed to fetch'));
+    });
+    let held = false;
+    host.fetch = async (input, init) => {
+      const is = `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`;
+      if (held || is !== request) return real(input, init);
+      const answer = leg === 'back' ? await real(input, init) : null;
+      held = true;
+      await gate;
+      return answer ?? real(input, init);
+    };
+    return { held: () => vi.waitFor(() => expect(held).toBe(true)), release, lose };
+  }
+
+  /** Ann, with a lesson and a theme in her account, and one lesson not saved yet. */
+  async function annsPage() {
+    signIn(ANN);
+    const page = await openPage();
+    page.reads('saved');
+    page.state.setPref('theme', 'dark');
+    await flush(page);
+    expect(lessonsOf(ANN)).toEqual(['saved']);
+    page.reads('unsaved');
+    host.sent = [];
+    return page;
+  }
+  /** Whom this page has been told of, from here on. */
+  function heardBy(page: Page) {
+    const heard: (string | null)[] = [];
+    page.accounts.onAccountUser((user) => heard.push(user?.id ?? null));
+    return heard;
+  }
+  /** What was asked of a person's settings and progress since the delete was pressed. */
+  const synced = (id: string) =>
+    host.sent.filter((s) => s.endsWith(`preferences as ${id === ANN ? 'Ann' : 'Bob'}`));
+
+  /** Nothing of Ann's is left in her account, on the page, in this browser or for Bob. */
+  async function nothingLeft(page: Page) {
+    expect(Object.values(host.rowsOf(ANN)).flat()).toEqual([]);
+    expect(page.copy.copyHasAnything(ANN)).toBe(false);
+    expect([page.lessons(), page.state.prefs.theme]).toEqual([[], 'auto']);
+    signIn(BOB);
+    await page.told();
+    await flush(page);
+    expect([page.user(), page.lessons(), lessonsOf(BOB)]).toEqual([BOB, [], []]);
+  }
+
+  const news: Record<string, (page: Page) => void> = {
+    'another tab renews her session': (page) => {
+      signIn(ANN);
+      void page.told();
+    },
+    'she comes back to the tab': (page) => page.says(ANN),
+    'the page is back from the cache': (page) => void page.back(),
+  };
+  const moments: [string, 'there' | 'back'][] = [
+    [DELETE, 'there'],
+    [DELETE, 'back'],
+    [LOGOUT, 'there'],
+    [LOGOUT, 'back'],
+  ];
+  const cases = Object.keys(news).flatMap((n) => moments.map((m) => [n, ...m] as const));
+
+  it.each(cases)(
+    '%s, with %s on its way %s: nothing is read or written',
+    async (n, request, leg) => {
+      const page = await annsPage();
+      const heard = heardBy(page);
+      const at = hold(request, leg);
+      const over = page.syncing.deleteMyData();
+      await at.held();
+      news[n]!(page);
+      expect(heard).toContain(ANN);
+      // Were a sync to start, it would be over by now.
+      await page.settle();
+      expect(page.sync.status).toBe('off');
+      at.release();
+      await over;
+      await page.settle();
+      expect(synced(ANN)).toEqual([]);
+      expect(page.user()).toBeNull();
+      await nothingLeft(page);
+    },
+  );
+
+  it.each(['there', 'back'] as const)(
+    'her token is renewed for the delete itself (held on its way %s)',
+    async (leg) => {
+      const page = await annsPage();
+      const heard = heardBy(page);
+      host.otherTab(sessionOf(ANN, 60));
+      const at = hold(DELETE, leg);
+      const over = page.syncing.deleteMyData();
+      await at.held();
+      await vi.waitFor(() => expect(heard).toContain(ANN));
+      await page.settle();
+      at.release();
+      await over;
+      await page.settle();
+      expect(synced(ANN)).toEqual([]);
+      await nothingLeft(page);
+    },
+  );
+
+  it.each([
+    ['', false],
+    [', in a browser with no room', true],
+  ])('confirmed again while a save sent before the press is on its way%s', async (_, noRoom) => {
+    const page = await annsPage();
+    full = noRoom;
+    const at = hold(SAVE, 'there');
+    void page.sync.flush();
+    await at.held();
+    const over = page.syncing.deleteMyData();
+    // The delete waits for that save: the sync is stopped by now.
+    await vi.waitFor(() => expect(page.sync.status).toBe('off'));
+    page.says(ANN);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(host.sent.filter((s) => s.includes('delete_my_data'))).toEqual([]);
+    at.release();
+    await over;
+    await page.settle();
+    expect(synced(ANN)).toEqual(['PATCH preferences as Ann']);
+    full = false;
+    await nothingLeft(page);
+  });
+
+  it('a delete that fails starts her sync again, and a later try works as ever', async () => {
+    const page = await annsPage();
+    const at = hold(DELETE, 'there');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    page.says(ANN);
+    await page.settle();
+    expect(page.lessons()).toEqual(['saved', 'unsaved']);
+    expect(synced(ANN)).toEqual([]);
+    // The sync that starts again fails too, at once: no answer at all would be asked for again.
+    const works = host.fetch;
+    host.fetch = async () => Response.json({ message: 'down' }, { status: 500 });
+    at.lose();
+    await expect(over).rejects.toThrow('Could not reach the account server.');
+    await page.settle();
+    expect([page.user(), page.sync.status, page.lessons()]).toEqual([
+      ANN,
+      'offline',
+      ['saved', 'unsaved'],
+    ]);
+    // The host is back: confirmed again, she is synced, once.
+    host.fetch = works;
+    host.sent = [];
+    page.says(ANN);
+    await page.settle();
+    page.says(ANN);
+    await page.settle();
+    expect(synced(ANN)).toEqual(['GET preferences as Ann', 'PATCH preferences as Ann']);
+    expect([page.sync.status, lessonsOf(ANN)]).toEqual(['saved', ['saved', 'unsaved']]);
+    // And the next delete keeps it stopped again.
+    const again = hold(DELETE, 'back');
+    const second = page.syncing.deleteMyData();
+    await again.held();
+    host.sent = [];
+    page.says(ANN);
+    await page.settle();
+    again.release();
+    await second;
+    await page.settle();
+    expect(synced(ANN)).toEqual([]);
+    await nothingLeft(page);
+  });
+
+  it('somebody else who signs in meanwhile is followed, and stays signed in', async () => {
+    const page = await annsPage();
+    const at = hold(DELETE, 'there');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    signIn(BOB);
+    await page.told();
+    expect([page.user(), page.sync.status]).toEqual([BOB, 'saved']);
+    page.reads('bobs');
+    await flush(page);
+    at.release();
+    await over;
+    await page.settle();
+    page.reads('bobs-2');
+    await flush(page);
+    expect([page.user(), storedUser()?.id]).toEqual([BOB, BOB]);
+    expect([page.lessons(), lessonsOf(BOB)]).toEqual([
+      ['bobs', 'bobs-2'],
+      ['bobs', 'bobs-2'],
+    ]);
+    expect(page.copy.copyHasAnything(ANN)).toBe(false);
+    expect(host.sent.filter((s) => s.includes('logout'))).toEqual([]);
+  });
+
+  it.each([
+    ['nobody', null],
+    ['somebody else', BOB],
+  ])('%s, and then her again: still nothing of hers is read or written', async (_, between) => {
+    const page = await annsPage();
+    const at = hold(DELETE, 'back');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    signIn(between);
+    await page.told();
+    expect([page.user(), page.lessons()]).toEqual([between, []]);
+    if (between) {
+      page.reads('bobs');
+      await flush(page);
+    }
+    signIn(ANN);
+    await page.told();
+    // The page shows her, and nothing of who was here in between.
+    expect([page.user(), page.lessons(), page.sync.status]).toEqual([ANN, [], 'off']);
+    at.release();
+    await over;
+    await page.settle();
+    expect(synced(ANN)).toEqual([]);
+    expect([page.user(), storedUser(), page.copy.copyHasAnything(ANN)]).toEqual([
+      null,
+      null,
+      false,
+    ]);
+    expect(Object.values(host.rowsOf(ANN)).flat()).toEqual([]);
+    expect(lessonsOf(BOB)).toEqual(between ? ['bobs'] : []);
+  });
+
+  it('nobody is signed in any more: the page lets go of her copy at once', async () => {
+    const page = await annsPage();
+    const at = hold(DELETE, 'back');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    signIn(null);
+    await page.told();
+    expect([page.user(), page.copy.holdsCopyOf(null), page.lessons()]).toEqual([null, true, []]);
+    at.release();
+    await over;
+    await nothingLeft(page);
+  });
+
+  it('signed in again after the delete, she has a sync like anybody', async () => {
+    const page = await annsPage();
+    await page.syncing.deleteMyData();
+    expect(page.user()).toBeNull();
+    signIn(ANN);
+    await page.told();
+    page.reads('new');
+    await flush(page);
+    expect([page.sync.status, page.lessons(), lessonsOf(ANN)]).toEqual(['saved', ['new'], ['new']]);
+  });
+
+  it('a yes that comes after the page has moved on leaves her sync as it was', async () => {
+    const page = await annsPage();
+    const ann = page.accounts.account.user;
+    signIn(BOB);
+    await page.told();
+    await expect(page.syncing.deleteMyData(ann)).rejects.toThrow('so the request was not sent');
+    signIn(ANN);
+    await page.told();
+    await page.settle();
+    expect([page.sync.status, lessonsOf(ANN)]).toEqual(['saved', ['saved', 'unsaved']]);
+  });
+
+  it('two deletes at once: the sync stays stopped until both are over', async () => {
+    const page = await annsPage();
+    const first = hold(DELETE, 'there');
+    const one = page.syncing.deleteMyData();
+    await first.held();
+    const second = hold(DELETE, 'there');
+    const two = page.syncing.deleteMyData();
+    await second.held();
+    // The second fails; the first is still on its way.
+    second.lose();
+    await expect(two).rejects.toThrow('Could not reach the account server.');
+    page.says(ANN);
+    await page.settle();
+    expect(synced(ANN)).toEqual([]);
+    first.release();
+    await one;
+    await page.settle();
+    expect(synced(ANN)).toEqual([]);
+    await nothingLeft(page);
+  });
+
+  /** Her second tab, with one lesson of its own in her account. */
+  async function secondTab() {
+    const two = await openPage();
+    two.reads('two');
+    await flush(two);
+    return two;
+  }
+  const wakes: Record<string, (two: Page) => Promise<unknown>> = {
+    'whose last save failed, hears of her': async (two) => {
+      two.says(ANN);
+      await two.settle();
+    },
+    'saves a change': async (two) => {
+      two.reads('three');
+      await flush(two);
+    },
+    'reads the account again': (two) => two.sync.refresh(true),
+  };
+
+  it.each(Object.keys(wakes).flatMap((w) => [true, false].map((works) => [w, works] as const)))(
+    'her second tab %s: it waits for the delete (which works: %s)',
+    async (wake, works) => {
+      const page = await annsPage();
+      const two = await secondTab();
+      if (wake.includes('failed')) {
+        const works = host.fetch;
+        host.fetch = async () => Response.json({ message: 'down' }, { status: 500 });
+        two.reads('three');
+        await flush(two);
+        expect(two.sync.status).toBe('offline');
+        host.fetch = works;
+      }
+      const at = hold(DELETE, works ? 'back' : 'there');
+      const over = page.syncing.deleteMyData();
+      await at.held();
+      host.sent = [];
+      await wakes[wake]!(two);
+      expect([two.sync.status, synced(ANN)]).toEqual(['syncing', []]);
+      if (works) {
+        at.release();
+        await over;
+        // It looks again before it has heard that she is signed out.
+        await flush(two);
+        expect(synced(ANN)).toEqual([]);
+        await two.told();
+        expect([two.user(), two.lessons()]).toEqual([null, []]);
+        await nothingLeft(page);
+      } else {
+        at.lose();
+        await expect(over).rejects.toThrow('Could not reach the account server.');
+        await page.settle();
+        await flush(two);
+        expect(two.sync.status).toBe('saved');
+        expect(lessonsOf(ANN)).toEqual(two.lessons());
+        expect(two.lessons()).toContain(wake.startsWith('reads') ? 'two' : 'three');
+      }
+      expect(store.has('stepwise:deleting')).toBe(false);
+    },
+  );
+
+  it('a save of her second tab that the delete overtakes is not made again', async () => {
+    const page = await annsPage();
+    const two = await secondTab();
+    two.reads('three');
+    const save = hold(SAVE, 'there');
+    const saving = flush(two);
+    await save.held();
+    const at = hold(DELETE, 'back');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    save.release();
+    await saving;
+    expect(host.rowsOf(ANN).preferences).toEqual([]);
+    at.release();
+    await over;
+    await two.told();
+    await nothingLeft(page);
+  });
+
+  it('her second tab waits until she is signed out, not only until the answer', async () => {
+    const page = await annsPage();
+    const two = await secondTab();
+    const at = hold(LOGOUT, 'there');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    host.sent = [];
+    two.reads('three');
+    await flush(two);
+    expect(synced(ANN)).toEqual([]);
+    at.release();
+    await over;
+    await two.told();
+    expect(Object.values(host.rowsOf(ANN)).flat()).toEqual([]);
+  });
+
+  it('her second tab read that she has nothing just before the delete: it adds nothing', async () => {
+    const page = await annsPage();
+    const two = await secondTab();
+    host.tables.preferences = [];
+    const read = hold('GET /rest/v1/preferences', 'back');
+    const reading = two.sync.refresh(true);
+    await read.held();
+    const at = hold(DELETE, 'back');
+    const over = page.syncing.deleteMyData();
+    await at.held();
+    read.release();
+    await reading;
+    expect(host.rowsOf(ANN).preferences).toEqual([]);
+    at.release();
+    await over;
+    await two.told();
+    await nothingLeft(page);
+  });
+
+  it('two people’s deletes, one after the other: each keeps its own person’s sync stopped', async () => {
+    const page = await annsPage();
+    const first = hold(DELETE, 'there');
+    const anns = page.syncing.deleteMyData();
+    await first.held();
+    signIn(BOB);
+    await page.told();
+    const second = hold(DELETE, 'there');
+    const bobs = page.syncing.deleteMyData();
+    await second.held();
+    host.sent = [];
+    first.release();
+    await anns;
+    page.says(BOB);
+    await page.settle();
+    expect([page.user(), page.sync.status, synced(BOB)]).toEqual([BOB, 'off', []]);
+    second.release();
+    await bobs;
+    expect([page.user(), host.tables.preferences]).toEqual([null, []]);
+  });
+
+  it('nobody else’s sync waits, and hers no longer than a delete can take', async () => {
+    const two = await annsPage();
+    two.copy.markDeleting(BOB);
+    await flush(two);
+    expect(two.sync.status).toBe('saved');
+    const over = two.copy.markDeleting(ANN);
+    two.reads('later');
+    await flush(two);
+    expect(two.sync.status).toBe('syncing');
+    // The tab that was deleting is gone, and never said that it was over.
+    store.set(
+      'stepwise:deleting',
+      JSON.stringify({ id: ANN, at: Date.now() - two.copy.DELETE_MAX_MS }),
+    );
+    await flush(two);
+    expect([two.sync.status, lessonsOf(ANN)]).toEqual(['saved', ['later', 'saved', 'unsaved']]);
+    // Nor does one from the future, when the clock has been set back since.
+    store.set('stepwise:deleting', JSON.stringify({ id: ANN, at: Date.now() + 1e7 }));
+    expect(two.copy.isBeingDeleted(ANN)).toBe(false);
+    // One delete that ends says nothing about another that began after it.
+    const newer = two.copy.markDeleting(ANN);
+    over();
+    expect(two.copy.isBeingDeleted(ANN)).toBe(true);
+    newer();
+    expect(two.copy.isBeingDeleted(ANN)).toBe(false);
+  });
+});

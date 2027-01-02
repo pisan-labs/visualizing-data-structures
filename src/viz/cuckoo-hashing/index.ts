@@ -143,21 +143,28 @@ export const cuckooHashing: VizDef<CuckooState, CuckooSettings, CuckooExtra> = {
  * Driver protocol for the code tabs: "new m", then insert -> "added <kicks>" (plus
  * " rehash <m>" when the tables grew) | present; search -> found 1 | found 2 | missing; delete ->
  * deleted | missing; clear -> ok; and a final "print" of both tables.
+ *
+ * The code has no size limit, so it would take a key the model refuses at MAX_M. A refused insert
+ * leaves the model's tables as they were, so the script leaves that call out and goes on.
  */
 function codeScript(calls: OpCall[], settings: CuckooSettings) {
   const ok = calls.filter(([op, x]) => op === 'clear' || !(readNumber(x!) instanceof Error));
   const t = new Timeline(cuckooHashing, settings, 1, ok);
-  const input = [`new ${settings.m}`, ...ok.map((c) => c.join(' ')), 'print'];
-  const expected = t.entries.map((e, i) => {
+  const ran = t.entries
+    .map((e, i) => {
+      const before = i ? t.entries[i - 1]!.end : init(settings);
+      return { e, last: e.steps.at(-1)!, grew: e.end.rehashes !== before.rehashes };
+    })
+    // An insert that ends on the rehash line without growing was refused.
+    .filter(({ last, grew }) => grew || !last.lines.includes('ins.rehash'));
+  const input = [`new ${settings.m}`, ...ran.map(({ e }) => e.call.join(' ')), 'print'];
+  const expected = ran.map(({ e, last, grew }) => {
     const [op] = e.call;
-    const last = e.steps.at(-1)!;
-    const before = i ? t.entries[i - 1]!.end : init(settings);
     if (op === 'insert') {
       if (last.lines.includes('ins.look')) return 'present';
       const firstKicks = e.steps.filter(
         (s) => s.lines.includes('ins.kick') && s.level === 2,
       ).length;
-      const grew = e.end.rehashes !== before.rehashes;
       return `added ${firstKicks}${grew ? ` rehash ${e.end.m}` : ''}`;
     }
     if (op === 'search') return last.vars!.found ? `found ${last.vars!.probes}` : 'missing';

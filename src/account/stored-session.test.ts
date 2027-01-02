@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLesson } from '../progress/progress';
+import type { AccountBackend } from './backend';
 import { SESSION_KEY, storedUser } from './config';
 import { ANN, BOB, createFakeHost, emailOf, sessionOf, type FakeHost } from './fake-host';
 
@@ -19,16 +20,26 @@ let full: boolean;
 let pages: { close(): void }[];
 /** No request gets an answer. */
 let offline: boolean;
+/** Auth refuses to renew any session: it is over. */
+let over: boolean;
+/** The account service's part of the site can be loaded. */
+let chunk: boolean;
+/** The page opened last has loaded its modules and started: from here on, only timers matter. */
+let started: boolean;
+
+const realTimeout = setTimeout;
 
 type Heard = Record<string, ((e: object) => void)[]>;
 
-async function openPage({ hash = '' } = {}) {
+async function openPage({ hash = '', search = '', loads: chunkLoads = true, memory = false } = {}) {
+  chunk = chunkLoads;
+  started = false;
   vi.resetModules();
   const heard: Heard = {};
   vi.stubGlobal('addEventListener', (type: string, f: (e: object) => void) =>
     (heard[type] ??= []).push(f),
   );
-  vi.stubGlobal('location', { search: '', hash, pathname: '/', origin: 'https://x.test' });
+  vi.stubGlobal('location', { search, hash, pathname: '/', origin: 'https://x.test' });
   const accounts = await import('./account.svelte');
   const { createSupabaseBackend } = await import('./supabase');
   const syncing = await import('./sync.svelte');
@@ -36,27 +47,47 @@ async function openPage({ hash = '' } = {}) {
   const { progress } = await import('../ui/progress.svelte');
   const copy = await import('../ui/own-copy');
   let loads = 0;
+  let closed = false;
   const service = createSupabaseBackend(
     { url: 'https://auth.example.test', anonKey: 'anon' },
     {
       fetch: (input, init) =>
-        offline ? Promise.reject(new TypeError('Failed to fetch')) : host.fetch(input, init),
-      storage: host.storage,
+        offline
+          ? Promise.reject(new TypeError('Failed to fetch'))
+          : over && String(input).includes('/auth/v1/token')
+            ? Promise.resolve(
+                Response.json(
+                  { code: 400, error_code: 'refresh_token_not_found', msg: 'Not found' },
+                  { status: 400 },
+                ),
+              )
+            : host.fetch(input, init),
+      // Where the browser takes no write, supabase-js keeps to its memory, which is empty.
+      storage: memory
+        ? { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+        : host.storage,
       pauseMs: 1,
       signOutWaitMs: 50,
     },
   );
   /** What supabase-js says: this page's own news, and what other tabs tell it. */
   let says: (id: string | null) => void = () => {};
-  accounts.useBackendForTests({
+  const backend: AccountBackend = {
     ...service,
     onUserChange: (listener) => {
       loads++;
       says = (id) => listener(id === null ? null : person(id));
-      return service.onUserChange(listener);
+      return service.onUserChange((user) => {
+        if (!closed) listener(user);
+      });
     },
+  };
+  accounts.useBackendForTests(async () => {
+    if (!chunk) throw new TypeError('Failed to fetch dynamically imported module');
+    return backend;
   });
   accounts.startAccounts();
+  started = true;
   const page = {
     accounts,
     service,
@@ -85,7 +116,10 @@ async function openPage({ hash = '' } = {}) {
     reads: (slug: string) =>
       progress.update((p) => setLesson(p, 'bst', slug, true, new Date().toISOString())),
     lessons: () => Object.keys(progress.current.pages.bst?.lessons ?? {}).sort(),
-    close: () => syncing.sync.stop(),
+    close: () => {
+      closed = true;
+      syncing.sync.stop();
+    },
   };
   pages.push(page);
   await page.settle();
@@ -103,7 +137,7 @@ const flush = async (p: { sync: { flush(): Promise<unknown> } }) => void (await 
 
 beforeEach(() => {
   store = new Map();
-  full = offline = false;
+  full = offline = over = false;
   pages = [];
   host = createFakeHost();
   vi.stubGlobal('window', globalThis);
@@ -114,7 +148,8 @@ beforeEach(() => {
       if (full && !store.has(k)) throw new Error('QuotaExceededError');
       store.set(k, String(v));
     },
-    removeItem: (k: string) => void store.delete(k),
+    removeItem: (k: string) =>
+      k === SESSION_KEY ? host.storage.removeItem(k) : void store.delete(k),
   });
 });
 afterEach(() => {
@@ -197,6 +232,93 @@ describe('a page that started signed out', () => {
     expect(page.user()).toBeNull();
     await page.back();
     expect(page.user()).toBe(BOB);
+  });
+
+  /** Bob signs in and out while the page is in the cache. His lesson was on it before. */
+  async function bobWasHere(page: Awaited<ReturnType<typeof openPage>>) {
+    const other = await openPage();
+    page.reads('bobs');
+    page.state.setPref('theme', 'dark');
+    signIn(BOB);
+    await other.told();
+    await flush(other);
+    await other.accounts.signOut();
+    expect(lessonsOf(BOB)).toEqual(['bobs']);
+  }
+
+  it('back from the cache it shows its copy as it is stored now, though the person is the same', async () => {
+    const page = await openPage();
+    await bobWasHere(page);
+    const applied = vi.fn();
+    page.state.onPrefsApplied(applied);
+    await page.back();
+    // An open page follows the speed and the detail.
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect([page.user(), page.lessons(), page.state.prefs.theme]).toEqual([null, [], 'auto']);
+    expect(page.notices()).toEqual([]);
+    page.reads('visitor');
+    signIn(ANN);
+    await page.told();
+    await flush(page);
+    expect(lessonsOf(ANN)).toEqual(['visitor']);
+  });
+
+  it('back from the cache after the next visitor has worked: theirs only', async () => {
+    const page = await openPage();
+    await bobWasHere(page);
+    (await openPage()).reads('visitor');
+    await page.back();
+    expect(page.lessons()).toEqual(['visitor']);
+  });
+
+  it('back from the cache as somebody else is signed in: nothing old goes to them', async () => {
+    const page = await openPage();
+    const { seen } = await import('../ui/new-since.svelte');
+    await bobWasHere(page);
+    seen.last = '2026-11-09-wave-8';
+    signIn(ANN);
+    await page.back();
+    await flush(page);
+    expect([page.user(), page.lessons(), lessonsOf(ANN)]).toEqual([ANN, [], []]);
+    expect(host.tables.preferences.find((r) => r.owner === ANN)?.last_release ?? null).toBeNull();
+  });
+
+  it.each([null, ANN])(
+    'back from the cache with nothing changed, it does nothing (%s)',
+    async (id) => {
+      signIn(id);
+      const page = await openPage();
+      page.reads('mine');
+      page.state.setPref('speed', 2);
+      await flush(page);
+      const told = vi.fn();
+      page.copy.onCopyChanged(told);
+      page.copy.onCopyLeaving(told);
+      page.state.onPrefsApplied(told);
+      const asked = host.sent.length;
+      await page.back();
+      await page.back();
+      expect([told.mock.calls.length, page.notices(), host.sent.length]).toEqual([0, [], asked]);
+      expect([page.user(), page.lessons(), page.state.prefs.speed]).toEqual([id, ['mine'], 2]);
+    },
+  );
+
+  it('back from the cache it keeps what the browser had no room for, and the open tab', async () => {
+    const page = await openPage();
+    page.reads('stored');
+    page.state.prefs.tab = 'trace';
+    full = true;
+    page.state.setPref('speed', 4);
+    page.state.setPref('theme', 'dark');
+    store.delete('stepwise:progress');
+    page.reads('only-here');
+    full = false;
+    store.set('stepwise:detail', '3');
+    await page.back();
+    const { theme, speed, tab, detail } = page.state.prefs;
+    expect([theme, speed, tab, detail]).toEqual(['dark', 4, 'trace', 3]);
+    expect(page.lessons()).toEqual(['only-here', 'stored']);
+    expect(page.state.prefsAreStored()).toBe(false);
   });
 
   it('without a connection it holds their copy all the same', async () => {
@@ -317,6 +439,15 @@ describe('an embed', () => {
     store.clear();
     const fresh = await openPage({ hash: '#ex=z&embed=1&lesson=x' });
     expect([fresh.copy.holdsCopyOf(ANN), fresh.loads()]).toEqual([true, 0]);
+  });
+
+  it('back from the cache it reads its copy again', async () => {
+    signIn(ANN);
+    const embed = await openPage({ hash: '#embed=1' });
+    expect(embed.lessons()).toEqual([]);
+    (await openPage()).reads('ann');
+    await embed.back();
+    expect([embed.lessons(), embed.loads(), embed.notices()]).toEqual([['ann'], 0, []]);
   });
 });
 
@@ -521,6 +652,8 @@ describe('what supabase-js says is checked against what is stored', () => {
     await a.backend.completeSignIn({ kind: 'token', tokenHash: 'x', type: 'email' });
     expect(host.storage.getItem(SESSION_KEY)).toBeNull();
     expect((await a.backend.currentUser())?.id).toBe(ANN);
+    offline = true;
+    expect((await a.backend.currentUser())?.id).toBe(ANN);
   });
 
   it('a check answers with whose session is stored', async () => {
@@ -537,8 +670,7 @@ describe('what supabase-js says is checked against what is stored', () => {
     vi.useFakeTimers();
     const check = a.backend.currentUser();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(await check).toBeNull();
-    expect(host.storage.getItem(SESSION_KEY)).not.toBeNull();
+    expect(await check).toEqual(person(ANN));
     // supabase-js remembers the failure, and answers with it at once.
     const out = a.backend.signOut(ANN);
     await vi.advanceTimersByTimeAsync(5);
@@ -562,12 +694,38 @@ describe('whose session is stored', () => {
   });
 });
 
-describe('a start without a connection', () => {
-  it('does not say that the reader is signed out while their session is kept', async () => {
-    host.otherTab(sessionOf(ANN, -10));
-    offline = true;
+describe('a start without a connection, with a stored session whose token has run out', () => {
+  /** Let this much time go by while the work runs. */
+  async function during<T>(ms: number, work: Promise<T>): Promise<T> {
+    await vi.advanceTimersByTimeAsync(ms);
+    return work;
+  }
+  /** A page that has started, and its promise. Loading the modules takes real time. */
+  async function starting(o: Parameters<typeof openPage>[0] = {}) {
+    const page = openPage(o);
+    while (!started) await new Promise((r) => realTimeout(r, 1));
+    return { page };
+  }
+  /** supabase-js tries for about 25 seconds to renew the token. */
+  const open = async (o: Parameters<typeof openPage>[0] = {}, ms = 40_000) =>
+    during(ms, (await starting(o)).page);
+  /** Ann has worked here before; then the browser is closed, and her token runs out. */
+  async function annWasHere() {
     vi.useFakeTimers();
-    const opening = openPage();
+    signIn(ANN);
+    const before = await open({}, 1000);
+    before.reads('ann');
+    await flush(before);
+    before.close();
+    host.otherTab(sessionOf(ANN, -10));
+    host.sent.length = 0;
+    offline = true;
+  }
+  const readsAndWrites = () => host.sent.filter((r) => r.includes(' preferences '));
+
+  it('shows that person, whose copy it holds, and says nothing', async () => {
+    await annWasHere();
+    const { page: opening } = await starting();
     // Notices go after some seconds: look all along.
     const { notices } = await import('../ui/state.svelte');
     const said = new Set<string>();
@@ -576,7 +734,198 @@ describe('a start without a connection', () => {
       for (const n of notices) said.add(n.text);
     }
     const page = await opening;
-    expect([page.user(), page.accounts.account.checking, [...said]]).toEqual([null, false, []]);
+    expect([page.user(), page.accounts.account.checking, [...said]]).toEqual([ANN, false, []]);
     expect(page.state.notices).toBe(notices);
+    expect([page.copy.holdsCopyOf(ANN), page.lessons()]).toEqual([true, ['ann']]);
   });
+
+  it('each of their calls says that the server could not be reached', async () => {
+    await annWasHere();
+    const page = await open();
+    const { MESSAGES } = await import('./backend');
+    expect([page.sync.status, page.sync.problem]).toEqual(['offline', MESSAGES.unreachable]);
+    const calls = [
+      async () => (await page.accounts.connectAs(ANN)()).listExamples('bst'),
+      () => page.syncing.deleteMyData(),
+      () => page.sync.setNotifyNewPages(true),
+    ];
+    for (const call of calls) {
+      const failed = expect(call()).rejects.toThrow(MESSAGES.unreachable);
+      await during(40_000, failed);
+    }
+    expect([page.user(), page.lessons(), host.sent]).toEqual([ANN, ['ann'], []]);
+  });
+
+  it('somebody else signs them out first, and then each has their own work', async () => {
+    await annWasHere();
+    const page = await open();
+    page.reads('as-ann');
+    // Also with the library's own waits over, when it tries the server again.
+    await vi.advanceTimersByTimeAsync(70_000);
+    const start = Date.now();
+    const out = page.accounts.signOut();
+    await vi.waitFor(() => expect(page.user()).toBeNull(), { timeout: 5000 });
+    await out;
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect([host.storage.getItem(SESSION_KEY), page.lessons()]).toEqual([null, []]);
+    page.reads('ben');
+    offline = false;
+    signIn(BOB);
+    await during(1000, page.told());
+    await flush(page);
+    expect(lessonsOf(BOB)).toEqual(['ben']);
+    await during(1000, page.accounts.signOut());
+    signIn(ANN);
+    await during(1000, page.told());
+    await flush(page);
+    expect([lessonsOf(ANN), lessonsOf(BOB)]).toEqual([['ann', 'as-ann'], ['ben']]);
+  });
+
+  it('once the connection is back it syncs as them, once', async () => {
+    await annWasHere();
+    store.set('stepwise:theme', '"dark"');
+    const page = await open();
+    page.reads('offline');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect([page.sync.status, host.sent]).toEqual(['offline', []]);
+    const told = vi.fn();
+    page.copy.onCopyChanged(told);
+    offline = false;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect([page.user(), page.sync.status, page.notices()]).toEqual([ANN, 'saved', []]);
+    expect(readsAndWrites()).toEqual(['GET preferences as Ann', 'PATCH preferences as Ann']);
+    expect([lessonsOf(ANN), told.mock.calls.length]).toEqual([['ann', 'offline'], 0]);
+    const row = host.tables.preferences.find((r) => r.owner === ANN)!;
+    expect(row.prefs).toMatchObject({ theme: { value: 'dark' } });
+    expect(store.has('stepwise:theme')).toBe(false);
+  });
+
+  it('a session that is over after all lets go once the connection is back, and says so', async () => {
+    await annWasHere();
+    const page = await open();
+    offline = false;
+    over = true;
+    const said: string[] = [];
+    for (let i = 0; i < 120; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      for (const t of page.notices()) if (!said.includes(t)) said.push(t);
+    }
+    expect([page.user(), page.lessons(), said]).toEqual([null, [], [SIGNED_OUT]]);
+    expect(page.copy.copyHasAnything(ANN)).toBe(true);
+  });
+
+  it('a session the server says is over is nobody’s: the page lets go at once', async () => {
+    await annWasHere();
+    offline = false;
+    over = true;
+    const page = await open({}, 1000);
+    expect([page.user(), page.copy.holdsCopyOf(null), page.lessons()]).toEqual([null, true, []]);
+    expect([page.notices(), host.storage.getItem(SESSION_KEY)]).toEqual([[SIGNED_OUT], null]);
+    page.reads('ben');
+    signIn(BOB);
+    await during(1000, page.told());
+    await flush(page);
+    expect([lessonsOf(ANN), lessonsOf(BOB)]).toEqual([['ann'], ['ben']]);
+  });
+
+  it('loaded again in the middle: what was done meanwhile is in the copy of who is shown', async () => {
+    await annWasHere();
+    const { page: first } = await starting();
+    await vi.advanceTimersByTimeAsync(5000);
+    const { progress } = await import('../ui/progress.svelte');
+    progress.update((p) => setLesson(p, 'bst', 'meanwhile', true, new Date().toISOString()));
+    const again = await open();
+    await first;
+    expect([again.user(), again.lessons()]).toEqual([ANN, ['ann', 'meanwhile']]);
+    expect(again.copy.copyHasAnything(null)).toBe(false);
+  });
+
+  it.each([null, BOB])('another tab changes the session while it waits (%s)', async (id) => {
+    await annWasHere();
+    const { page: opening } = await starting();
+    await vi.advanceTimersByTimeAsync(5000);
+    signIn(id);
+    const page = await during(40_000, opening);
+    expect([page.user(), page.copy.holdsCopyOf(id), page.lessons()]).toEqual([id, true, []]);
+    expect(lessonsOf(ANN)).toEqual(['ann']);
+  });
+
+  it('an emailed link asks before it takes their place', async () => {
+    await annWasHere();
+    const page = await open({ search: '?token_hash=x&type=email' });
+    expect([page.user(), page.accounts.account.finishLink]).toEqual([ANN, null]);
+    expect(page.accounts.account.switchTo).not.toBeNull();
+  });
+
+  it('an emailed link, when the session is over: nobody is shown, and nobody’s copy', async () => {
+    await annWasHere();
+    offline = false;
+    over = true;
+    const page = await open({ search: '?token_hash=x&type=email' }, 1000);
+    expect([page.user(), page.accounts.account.switchTo]).toEqual([null, null]);
+    expect(page.accounts.account.finishLink).not.toBeNull();
+    expect([page.copy.holdsCopyOf(null), page.lessons()]).toEqual([true, []]);
+  });
+
+  it('an embed keeps to their copy, and asks nobody', async () => {
+    await annWasHere();
+    const embed = await open({ hash: '#embed=1' }, 1000);
+    expect([embed.lessons(), embed.user(), embed.loads()]).toEqual([['ann'], null, 0]);
+  });
+});
+
+describe('a start where the account service does not load', () => {
+  it('shows who is stored, whose copy it holds; a later change syncs as them', async () => {
+    signIn(ANN);
+    const before = await openPage();
+    before.reads('ann');
+    await flush(before);
+    const page = await openPage({ loads: false });
+    const { MESSAGES } = await import('./backend');
+    expect([page.user(), page.lessons()]).toEqual([ANN, ['ann']]);
+    expect([page.notices(), page.sync.status]).toEqual([[MESSAGES.unreachable], 'offline']);
+    chunk = true;
+    page.reads('later');
+    await flush(page);
+    await page.settle();
+    expect([page.user(), lessonsOf(ANN)]).toEqual([ANN, ['ann', 'later']]);
+  });
+
+  it.each([ANN, BOB])('Sign out ends their session here, and nobody else’s (%s)', async (id) => {
+    signIn(ANN);
+    (await openPage()).reads('ann');
+    const page = await openPage({ loads: false });
+    signIn(id);
+    await page.accounts.signOut();
+    const left = id === BOB ? BOB : null;
+    expect([storedUser()?.id ?? null, page.user(), page.lessons()]).toEqual([left, left, []]);
+  });
+});
+
+describe('a check that ends without an answer', () => {
+  it('shows nobody when another tab has signed them out meanwhile', async () => {
+    signIn(ANN);
+    (await openPage()).reads('ann');
+    host.after = {
+      request: 'GET auth/v1/user',
+      run: () => {
+        signIn(null);
+        throw new TypeError('Failed to fetch');
+      },
+    };
+    const page = await openPage();
+    expect([page.user(), page.copy.holdsCopyOf(null), page.lessons()]).toEqual([null, true, []]);
+  });
+
+  it.each([[''], ['?token_hash=x&type=email']])(
+    'a stored session supabase-js cannot use (no room) is not shown, nor its copy (address "%s")',
+    async (search) => {
+      signIn(ANN);
+      (await openPage()).reads('ann');
+      full = true;
+      const page = await openPage({ memory: true, search });
+      expect([page.user(), page.copy.holdsCopyOf(null), page.lessons()]).toEqual([null, true, []]);
+      expect(page.notices()).toEqual([]);
+    },
+  );
 });

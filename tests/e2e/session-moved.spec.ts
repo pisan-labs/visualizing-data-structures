@@ -4,7 +4,7 @@
  * change or hears of it halfway (src/account/person-client.ts). The backend's own tests are in
  * src/account/session-moved.test.ts; these hold the components to whom they were pressed for.
  */
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { listRow } from './lists-mock';
 import {
   accountsOn,
@@ -613,6 +613,119 @@ test.describe('two tabs of one browser', () => {
     await two.close();
     expect(await left()).toEqual([]);
   });
+
+  test('a start without a connection shows whose session is kept, until they are signed out', async ({
+    context,
+  }) => {
+    test.setTimeout(120_000);
+    const mock = await browserOf(context);
+    await context.route('**/blank-page', (r) =>
+      r.fulfill({ contentType: 'text/html', body: '<title>blank</title>' }),
+    );
+    const page = await context.newPage();
+    await page.goto('/blank-page');
+    // The first reader's token has run out, and the account service cannot be reached.
+    await page.evaluate(
+      ([id, session]) => {
+        localStorage.setItem(`stepwise:copy:${id}:theme`, '"dark"');
+        localStorage.setItem('stepwise:auth', JSON.stringify(session));
+      },
+      [USER.id, { ...SESSION, expires_at: 1_700_000_000 }] as const,
+    );
+    let down = true;
+    await context.route(`${HOST}/**`, (r) =>
+      down ? r.abort('internetdisconnected') : r.fallback(),
+    );
+    await openLesson(page, 'avl');
+    // supabase-js tries for about 25 seconds.
+    await expect(menu(page)).toBeVisible({ timeout: 60_000 });
+    await shows(page, USER.email);
+    await expect(header(page).getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await menu(page).click();
+    await expect(header(page).locator('.menu')).toContainText(
+      'Could not reach the account server. Try again in a minute; the rest of the page still works. Your settings and progress are kept in this browser meanwhile.',
+    );
+
+    // Somebody else has to sign them out first. Then the page is nobody's.
+    await header(page).getByRole('button', { name: 'Sign out' }).click();
+    await expect(header(page).getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+    await lesson(page).check();
+    down = false;
+    await signsIn(page, OTHER);
+    await expect.poll(() => pagesOf(mock.otherPreferences), { timeout: 10_000 }).toEqual(['avl']);
+    await signsOut(page);
+    await signsIn(page, USER);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.waitForTimeout(3500);
+    expect(pagesOf(mock.preferences)).toEqual([]);
+  });
+
+  for (const told of [true, false])
+    test(`a page back from the browser’s cache shows its copy as it is now (${told ? 'with' : 'without'} storage events)`, async ({
+      baseURL,
+    }) => {
+      test.setTimeout(60_000);
+      // Playwright turns this cache off, and its small headless browser has none, so this test
+      // starts a whole Chromium of its own.
+      const browser = await chromium.launch({
+        channel: 'chromium',
+        ignoreDefaultArgs: ['--disable-back-forward-cache'],
+      });
+      try {
+        const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+        const mock = await browserOf(context);
+        await context.route('**/blank-page', (r) =>
+          r.fulfill({ contentType: 'text/html', body: '<title>blank</title>' }),
+        );
+        await context.addInitScript((hears) => {
+          addEventListener('pageshow', (e) => {
+            if (e.persisted) document.documentElement.dataset.fromCache = 'yes';
+          });
+          // As in a browser that does not keep them for a page in its cache.
+          if (!hears) addEventListener('storage', (e) => e.stopImmediatePropagation());
+        }, told);
+        const page = await context.newPage();
+        await openLesson(page, 'avl');
+        // The last lesson: one that is on screen for a second counts as read by itself.
+        const last = page.locator('.learn .lesson').getByRole('checkbox').last();
+        await last.check();
+        const slugs = (row: { progress: unknown } | undefined) =>
+          Object.keys(
+            (row?.progress as { pages?: { avl?: { lessons: object } } } | undefined)?.pages?.avl
+              ?.lessons ?? {},
+          );
+        await page.evaluate(() => scrollTo(0, 0));
+        // That second runs on when the page is back, so let it end, off screen, before leaving.
+        await page.waitForTimeout(1500);
+        await header(page).getByRole('combobox', { name: 'Theme' }).selectOption('dark');
+        await page.goto('/blank-page');
+
+        // Meanwhile somebody signs in, which takes that work to their account, and signs out.
+        const other = await context.newPage();
+        await signsIn(other, OTHER);
+        await expect
+          .poll(() => slugs(mock.otherPreferences), { timeout: 10_000 })
+          .toContain('try-this');
+        await signsOut(other);
+
+        await page.goBack({ waitUntil: 'commit' });
+        await expect(page.locator('html')).toHaveAttribute('data-from-cache', 'yes');
+        await expect(last).not.toBeChecked();
+        await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+        await expect(page.locator('.notice')).toHaveCount(0);
+        // What is done now is the next reader's, and only that.
+        await page.locator('.learn .lesson').getByRole('checkbox').nth(1).check();
+        await signsIn(other, USER);
+        await expect
+          .poll(() => slugs(mock.preferences).length, { timeout: 10_000 })
+          .toBeGreaterThan(0);
+        expect(slugs(mock.preferences)).not.toContain('try-this');
+      } finally {
+        await browser.close();
+      }
+    });
 
   test('an embed open at a sign-out lets go of the reader’s theme', async ({ context }) => {
     await browserOf(context);

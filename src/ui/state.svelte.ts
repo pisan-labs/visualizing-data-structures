@@ -116,6 +116,18 @@ export function showPrefsOfCopy(): void {
   applied.emit();
 }
 
+/**
+ * Show the copy this page holds as it is stored now, with what could not be stored. The tab open
+ * on the page stays open.
+ */
+export function showPrefsAgain(): void {
+  const next: Record<string, unknown> = { ...readPrefs(), tab: prefs.tab };
+  for (const [key, kept] of Object.entries(unstored)) next[key] = kept.value;
+  if (PREF_KEYS.every((key) => next[key] === prefs[key])) return;
+  Object.assign(prefs, next);
+  applied.emit();
+}
+
 export interface Notice {
   id: number;
   text: string;

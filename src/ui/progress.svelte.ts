@@ -70,6 +70,14 @@ class ProgressStore {
   }
 
   /**
+   * The same copy, read again after a time in which this page heard nothing. Everything done here
+   * is in storage, except what could not be stored, so nothing else of what was shown stays.
+   */
+  showCopyAgain(): void {
+    this.current = this.inStorage;
+  }
+
+  /**
    * Another tab wrote: take its changes. When it removed the progress (nobody's joined somebody's
    * account, or the data was deleted), it is gone here too, or the next change would bring it back.
    */

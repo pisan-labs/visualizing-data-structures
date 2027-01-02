@@ -33,6 +33,7 @@ import {
   notify,
   onPrefChange,
   prefsAreStored,
+  showPrefsAgain,
   showPrefsOfCopy,
   storedPrefs,
 } from '../ui/state.svelte';
@@ -117,12 +118,19 @@ export class AccountSync {
     private readonly delayMs = SYNC_DELAY_MS,
   ) {}
 
-  /** The reader signed in (sync now) or out (stop). */
+  /** The reader signed in (sync now) or out (stop), or is the same (sync if the last try failed). */
   userChanged(user: AccountUser | null): void {
     const id = user?.id ?? null;
     // Before anything is read or written: the copy of somebody else who was here is not theirs.
     this.local.hold?.(id);
-    if (id === this.userId) return;
+    if (id === this.userId) {
+      // Confirmed again: the connection may be back, so what did not go through is tried now.
+      if (this.status === 'offline') {
+        this.status = 'syncing';
+        void this.run();
+      }
+      return;
+    }
     this.stop();
     this.userId = id;
     if (!id) return;
@@ -280,6 +288,16 @@ function showCopy(): void {
 const recentPages = () => parseRecent(readJson<unknown>(copyKey(RECENT_KEY), []));
 
 /**
+ * Show what the copy this page holds has in storage now. For a page back from the browser's cache:
+ * the copy may have changed hands meanwhile, and not every browser says so with storage events.
+ */
+function showCopyAgain(): void {
+  showPrefsAgain();
+  progress.showCopyAgain();
+  showSeenOfCopy();
+}
+
+/**
  * What nobody's copy holds, while this page holds it. As stored, not as shown: another tab may
  * have joined it to an account already, and it is given once. A reset empties only that copy, so
  * its time stays behind.
@@ -293,7 +311,7 @@ function nobodysWork() {
 }
 
 export const NOT_JOINED =
-  'This browser has no room to store more, so what was done here before you signed in was not added to your settings and progress. What was stored is still in this browser, and shows when nobody is signed in.';
+  'This browser has no room to store more, so what was done here before you signed in was not added to your settings and progress. What was stored is still in this browser. Once there is room, it is added to the account signed in here the next time StepWise opens.';
 
 /**
  * Add nobody's work to this person's copy, which the page holds by now, and empty nobody's. All
@@ -389,6 +407,9 @@ if (typeof window !== 'undefined') {
     else void sync.refresh();
   });
   addEventListener('pagehide', () => void sync.flush());
+  addEventListener('pageshow', (e) => {
+    if (e.persisted) showCopyAgain();
+  });
   if (account.user) sync.userChanged(account.user);
   // The page started with the copy of the person whose session was stored. When the check finds
   // that the session is over, nobody is signed in.

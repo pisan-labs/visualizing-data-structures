@@ -557,7 +557,7 @@ describe('deleting and signing out', () => {
 
 describe('signed out after Ann', () => {
   const NOT_JOINED =
-    'This browser has no room to store more, so what was done here before you signed in was not added to your settings and progress. What was stored is still in this browser, and shows when nobody is signed in.';
+    'This browser has no room to store more, so what was done here before you signed in was not added to your settings and progress. What was stored is still in this browser. Once there is room, it is added to the account signed in here the next time StepWise opens.';
   const visit = (id: string) => ({ id, title: id, code: null, step: 1, steps: 1, at: at(id) });
   const at = (id: string) => `2026-12-31T10:00:0${id.length % 10}.000Z`;
   const recentOf = (id: string) =>

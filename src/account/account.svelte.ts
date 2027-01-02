@@ -50,8 +50,9 @@ export const account = $state({
 const userChanges = listeners<[AccountUser | null]>();
 
 /**
- * Called whenever the signed-in reader changes: signing in or out, here or in another tab
- * (src/account/sync.svelte.ts follows it). Returns an unsubscribe.
+ * Called with the reader the page shows, or null, each time that is settled: signing in or out,
+ * here or in another tab, and also when it is the same as before (a page that shows nobody may
+ * still hold the copy it started with; a sync that failed is tried again). Returns an unsubscribe.
  */
 export const onAccountUser = userChanges.add;
 
@@ -73,14 +74,13 @@ export const onStoredPerson = storedChanges.add;
 let held: { email: string; code: string; at: number; ret: AuthReturn } | null = null;
 
 function setUser(user: AccountUser | null): void {
-  const before = account.user?.id ?? null;
   account.user = user;
   // Signed in: no code is waiting any more, so the dialog stops offering the way back to one.
   if (user) {
     forgetCodeAsked();
     held = null;
   }
-  if ((user?.id ?? null) !== before) userChanges.emit(user);
+  userChanges.emit(user);
 }
 
 let markChecked: () => void = () => {};
@@ -94,6 +94,14 @@ export const startupChecked: Promise<void> = new Promise((resolve) => (markCheck
 let signingOut = false;
 const SIGNED_OUT =
   'You are signed out here, so your settings and progress do not show. Anything kept in your account shows again when you sign in.';
+
+/** Show whoever's session this browser holds now. */
+function follow(user: AccountUser | null): void {
+  // Another tab signed them out, or the session ended: their settings and progress go from view,
+  // so say why. "Sign out" and a delete here have words of their own.
+  if (!user && account.user && !signingOut) notify(SIGNED_OUT);
+  setUser(user);
+}
 
 type Factory = () => Promise<AccountBackend>;
 
@@ -115,14 +123,7 @@ export function connect(): Promise<AccountBackend> {
   if (!account.enabled) return Promise.reject(new AccountError('off'));
   backend ??= factory().then(
     (b) => {
-      b.onUserChange((user) => {
-        // Another tab signed them out, or the session ended: their settings and progress go from
-        // view, so say why. "Sign out" and a delete here have words of their own.
-        if (!user && account.user && !signingOut) notify(SIGNED_OUT);
-        setUser(user);
-        // Also when the page showed nobody already: it may still hold the copy it started with.
-        if (!user) userChanges.emit(null);
-      });
+      b.onUserChange(follow);
       return b;
     },
     (e: unknown) => {
@@ -144,15 +145,15 @@ export const connectAs =
   async () =>
     (await connect()).forPerson(personId);
 
-/** For unit tests: use this backend (null puts the real one back). */
-export function useBackendForTests(b: AccountBackend | null): void {
-  factory = b ? async () => b : supabase;
+/** For unit tests: use this backend, or load it so (null puts the real one back). */
+export function useBackendForTests(b: AccountBackend | Factory | null): void {
+  factory = typeof b === 'function' ? b : b ? async () => b : supabase;
   backend = null;
   account.enabled = b !== null || accountConfig() !== null;
   account.switchTo = null;
   account.finishLink = null;
   held = null;
-  setUser(null);
+  if (account.user) setUser(null);
 }
 
 /** Whether supabase-js has a session stored in this browser (without loading it). */
@@ -173,16 +174,9 @@ function followStored(embed: boolean): void {
   const user = storedUser();
   // There is a session, and it cannot be read: leave it to the account service.
   if (user === undefined) return;
-  const id = user?.id ?? null;
-  if (embed) return storedChanges.emit(id);
-  if (id === (account.user?.id ?? null)) {
-    // Nobody, as shown; the page may still hold the copy it started with.
-    if (!user) userChanges.emit(null);
-    return;
-  }
-  if (!user && !signingOut) notify(SIGNED_OUT);
+  if (embed) return storedChanges.emit(user?.id ?? null);
   // The sync that starts for them loads the account service, which tells this page from here on.
-  setUser(user);
+  follow(user);
 }
 
 let started = false;
@@ -232,6 +226,9 @@ async function refresh(): Promise<void> {
     if (!user && !hasStoredSession()) notify(SIGNED_OUT);
   } catch (e) {
     notify(asAccountError(e).message, 'error');
+    // It could not be checked (the account service did not load). Whoever is stored is still
+    // signed in here, and the page may hold their copy: show them, never "Sign in".
+    setUser(storedUser() ?? null);
   } finally {
     account.checking = false;
   }
@@ -390,7 +387,13 @@ export async function signOut(say = true): Promise<void> {
   let staying: AccountUser | null = null;
   signingOut = true;
   try {
-    staying = await (await connect()).signOut(leaving?.id);
+    const b = await connect().catch(() => null);
+    if (b) staying = await b.signOut(leaving?.id);
+    else {
+      // The account service did not load: end the session here; the server is not told.
+      if (storedUser()?.id === leaving?.id) localStorage.removeItem(SESSION_KEY);
+      staying = storedUser() ?? null;
+    }
   } catch (e) {
     notify(asAccountError(e).message, 'error');
     return;

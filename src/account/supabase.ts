@@ -294,12 +294,19 @@ export function createSupabaseBackend(
     currentUser: () =>
       guard(async () => {
         const { data } = await client.auth.getSession();
-        if (!data.session) return null;
+        // None that can be used: it is over, and supabase-js has removed it; or its token has run
+        // out and could not be renewed for want of a connection, and it is still stored. Then
+        // that person is still signed in here, and the page shows them.
+        if (!data.session) return whoIsStored() ?? null;
         // Ask the server whether the session still holds. If it cannot be reached, trust the
         // stored one: the reader stays signed in and each call says when it fails.
         const { data: fresh, error } = await client.auth.getUser();
         if (error) {
-          if (toAccountError(error).kind === 'unreachable') return sessionUser(data.session);
+          if (toAccountError(error).kind === 'unreachable') {
+            // As it is by now: another tab may have signed them out while this waited.
+            const stored = whoIsStored();
+            return stored === undefined ? sessionUser(data.session) : stored;
+          }
           await client.auth.signOut({ scope: 'local' });
           return null;
         }

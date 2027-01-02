@@ -437,3 +437,44 @@ describe('fake preferences', () => {
     expect((await other.listExamples('bst')).map((e) => e.title)).toEqual(['theirs']);
   });
 });
+
+describe('the same reader confirmed again', () => {
+  /** A sync whose calls of the account service are counted. */
+  function counted(fails: AccountError | null) {
+    const fake = createFakeBackend(createFakeServer());
+    const user = fake.signInAs('reader@example.com');
+    const state = { calls: 0, fails };
+    const sync = new AccountSync(async () => {
+      state.calls++;
+      if (state.fails) throw state.fails;
+      return fake;
+    }, browser().local);
+    return { state, sync, user };
+  }
+
+  it.each([
+    ['saved', null],
+    ['unavailable', new AccountError('unavailable')],
+  ])('asks nothing when the last sync ended as %s', async (status, fails) => {
+    const { state, sync, user } = counted(fails);
+    sync.userChanged(user);
+    sync.userChanged(user);
+    await sync.idle();
+    sync.userChanged(user);
+    await sync.idle();
+    expect([sync.status, state.calls]).toEqual([status, 1]);
+  });
+
+  it('tries once more when it failed, however often they are confirmed', async () => {
+    const { state, sync, user } = counted(new AccountError('unreachable'));
+    sync.userChanged(user);
+    await sync.idle();
+    expect([sync.status, state.calls]).toEqual(['offline', 1]);
+    state.fails = null;
+    sync.userChanged(user);
+    sync.userChanged(user);
+    await sync.idle();
+    expect([sync.status, state.calls]).toEqual(['saved', 2]);
+    sync.stop();
+  });
+});
